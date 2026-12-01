@@ -1,74 +1,176 @@
 # -*- coding: utf-8 -*-
-"""Kho hiệu ứng engine: video xem trước 540×960, 3 s cho từng hiệu ứng lớp (KIEN-TRUC §4).
+"""Kho hiệu ứng = DANH MỤC KHẢ NĂNG của engine (KIEN-TRUC §4) — video xem trước 540×960, 3 s cho từng khả năng.
 
-sinh(ep=False, tien_do=None) → danh sách [{"id","ten","mo_ta","video","json","anh","cach":"engine|du_phong|placeholder"}]
-   - danh sách hiệu ứng = 10 mẫu có sẵn + khối ```json trong ai/cheat_sheet.md (nếu có, có trường "id" và "kieu")
-   - ưu tiên engine dung/ (dung.lop.tao_lop + .hop() + .ve(lt)); chưa có / lỗi → bộ vẽ dự phòng bằng skia (cùng tinh thần spec)
-   - cả hai cùng lỗi → PNG placeholder ghi "chưa dựng được"
-   - kết quả: kho-chi-muc/hieu-ung/<id>.mp4 + <id>.json (spec để chép) + <id>.jpg (khung bìa) + danh-sach.json
-danh_sach() → đọc danh-sach.json (không sinh)
-Chạy lại được bất cứ lúc nào (ep=True để ép dựng lại khi engine đã xong)."""
-import os, sys, re, json, math, time, subprocess, importlib
+1.2.23 (K-13, K-14 — quyết định của anh 14/11: gỡ gu của người bán khỏi 10 mẫu hiệu ứng):
+  - Mỗi mục chỉ còn KHẢ NĂNG (loại lớp, kiểu vào/ra, tách, chuyển cảnh…) + danh sách THAM SỐ kênh/AI quyết (mô tả kiểu + miền giá trị),
+    KHÔNG có giá trị thẩm mỹ (màu, font, cỡ, đậm, nhịp, toạ độ) và không có chữ mẫu mang thương hiệu.
+  - Xem trước dựng bằng ENGINE THẬT (dung.lop, đúng đối tượng Ctx như dung.tao_ctx) với QUYẾT ĐỊNH CỦA KÊNH (quyet-dinh.json của hồ sơ
+    vừa dùng gần nhất, hoặc ho_so truyền vào) — kênh quyết hình dạng, máy chỉ dựng. Thiếu quyết định / font kênh chưa có trong kho /
+    engine lỗi → ảnh trung tính + `ghi_chu` ghi rõ lý do (cach "placeholder"). Bỏ hẳn bộ vẽ tay dự phòng (_Ve) và danh sách font ưu tiên.
+  - Chép spec (<id>.json) = khung cấu trúc + `tham_so` (khoá → miền) + ghi chú "trường bỏ trống lấy từ quyết định kênh".
+
+sinh(ep=False, tien_do=None, ho_so=None) → [{"id","ten","mo_ta","video","json","anh","cach":"engine|placeholder","kenh","ghi_chu","thieu"}]
+   → kho-chi-muc/hieu-ung/<id>.mp4 + <id>.json + <id>.jpg (khung bìa) | <id>.png (ảnh trung tính khi chưa dựng được) + danh-sach.json
+danh_sach() → đọc danh-sach.json; danh mục / engine / quyết định kênh đã đổi → [] (api sinh lại ở nền)
+duong_file(id, kieu) → đường tệp | None"""
+import os, sys, re, json, time, glob, subprocess, types
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import chung
 
-W, H, FPS, DAI = 540, 960, 30, 3.0
-VANG, XANH, TRANG, TOI = "#E6E6E6", "#9AD0F5", "#FFFFFF", "#15151A"     # 1.2.19: xem trước hiệu ứng dùng màu trung tính (không màu "nhà")
+W, H, FPS, DAI = 540, 960, 30, 3.0          # khổ video xem trước (ra)
+W_TK, H_TK = 1080, 1920                     # khung THIẾT KẾ — số px trong quyết định kênh tính trên khung này (như dung.tao_ctx)
+T0_XEM, T1_XEM = 0.3, DAI - 0.2             # lớp hiện trong khoảng này của clip xem trước (chỉ để XEM, không chép vào spec)
+NEN_XEM = (34, 34, 38)                      # khung xem trước TRUNG TÍNH (xám) — không phải màu của video, không chép vào spec
+LUOI_XEM = (255, 255, 255, 16)
+PHIEN_DANH_MUC = 3                          # đổi danh mục → danh-sach.json cũ hết hạn
+CHU_XEM = "Chữ xem trước"                   # chữ trung tính để thấy chuyển động (không mang thương hiệu, không chép vào spec)
+GHI_CHU_SPEC = ("Khung cấu trúc của khả năng — KHÔNG có giá trị thẩm mỹ. Trường bỏ trống engine lấy từ QUYẾT ĐỊNH KÊNH (quyet-dinh.json); "
+                "kênh chưa quyết thì công thức báo thieu_truong để AI ghi. `tham_so` liệt kê các khoá AI/kênh có thể đặt kèm miền giá trị.")
 
-MAU = [
-    {"id": "hook_pop_tach_tu", "ten": "Hook pop tách từ", "mo_ta": "Chữ hook lớn, từng từ bật lên (pop, ease back) so le 0,06 s trên nền pill màu nhấn.",
-     "lop": {"id": "hook", "kieu": "chu", "t0": 0.2, "t1": 2.8, "noi_dung": {"text": "3 LỖI\nKHI QUAY"},
-             "kieu_dang": {"font": "tieu_de", "co": 120, "dam": 800, "mau": "#111", "hoa": True, "can": "giua", "nen": {"mau": VANG, "dem": [28, 16], "bo": 18}, "rong_max": 0.86},
-             "vi_tri": {"anchor": "mc", "x": 0.5, "y": 0.3, "so_voi": "khung"},
-             "anim": {"vao": {"kieu": "pop", "dai": 0.32, "ease": "back", "tu": {"scale": 0.6, "opacity": 0, "y": 24}}, "ra": {"kieu": "fade", "dai": 0.2, "toi": {"opacity": 0, "y": -16}}, "tach": "tu", "so_le": 0.06}}},
-    {"id": "chu_gradient_truot", "ten": "Chữ gradient trượt", "mo_ta": "Tiêu đề tô gradient trắng → xanh, trượt vào từ trái (slide, ease out), bóng mềm.",
-     "lop": {"id": "tieu_de", "kieu": "chu", "t0": 0.2, "t1": 2.8, "noi_dung": {"text": "EDIT NHANH\nGẤP 3 LẦN"},
-             "kieu_dang": {"font": "tieu_de", "co": 110, "dam": 900, "hoa": True, "can": "giua", "gradient": {"mau": [TRANG, XANH], "goc": 90}, "bong": [{"x": 0, "y": 14, "mo": 24, "mau": "#0009"}]},
-             "vi_tri": {"anchor": "mc", "x": 0.5, "y": 0.32, "so_voi": "khung"},
-             "anim": {"vao": {"kieu": "slide", "dai": 0.4, "ease": "out", "tu": {"x": -80, "opacity": 0}}, "ra": {"kieu": "fade", "dai": 0.2}}}},
-    {"id": "pill_slide", "ten": "Pill slide", "mo_ta": "Thẻ pill tối viền màu nhấn kèm chấm nhấn, trượt từ trái vào dưới cằm.",
-     "lop": {"id": "the1", "kieu": "the", "t0": 0.2, "t1": 2.8, "noi_dung": {"text": "97% người mới mắc", "icon": None},
-             "kieu_dang": {"hinh": "pill", "mau": "#111c", "vien": {"w": 2, "mau": VANG}, "dem": [32, 20], "chu": {"co": 44, "mau": TRANG, "font": "nhan", "dam": 700}, "bong": [{"x": 0, "y": 10, "mo": 20, "mau": "#0008"}]},
-             "vi_tri": {"anchor": "bc", "x": 0.5, "y": 0.12, "so_voi": "duoi_cam"},
-             "anim": {"vao": {"kieu": "slide", "tu": {"x": -60, "opacity": 0}, "dai": 0.3, "ease": "out"}, "ra": {"kieu": "fade", "dai": 0.2}}}},
-    {"id": "the_so_lon", "ten": "Thẻ số lớn", "mo_ta": "Con số lớn tô gradient màu nhấn bật lên (back), dòng chú thích hiện sau 0,3 s.",
-     "lop": [{"id": "so", "kieu": "chu", "t0": 0.2, "t1": 2.8, "noi_dung": {"text": "97%"},
-              "kieu_dang": {"font": "tieu_de", "co": 220, "dam": 900, "can": "giua", "gradient": {"mau": [VANG, "#FF7A00"], "goc": 90}, "bong": [{"x": 0, "y": 16, "mo": 30, "mau": "#000a"}]},
-              "vi_tri": {"anchor": "mc", "x": 0.5, "y": 0.42, "so_voi": "khung"},
-              "anim": {"vao": {"kieu": "pop", "dai": 0.35, "ease": "back", "tu": {"scale": 0.5, "opacity": 0}}, "ra": {"kieu": "fade", "dai": 0.2}}},
-             {"id": "chu_thich", "kieu": "chu", "t0": 0.5, "t1": 2.8, "noi_dung": {"text": "người mới mắc lỗi này"},
-              "kieu_dang": {"font": "nhan", "co": 46, "dam": 600, "mau": TRANG, "can": "giua"},
-              "vi_tri": {"anchor": "mc", "x": 0.5, "y": 0.56, "so_voi": "khung"},
-              "anim": {"vao": {"kieu": "fade", "dai": 0.3, "tu": {"y": 20}}, "ra": {"kieu": "fade", "dai": 0.2}}}]},
-    {"id": "phu_de_karaoke", "ten": "Phụ đề karaoke", "mo_ta": "Phụ đề cụm ≤ 22 chữ, từ đang nói đổi màu nhấn + nảy nhẹ, viền đen 8.",
-     "phu_de": {"che_do": "cum", "toi_da_chu": 22, "karaoke": True,
-                "kieu_dang": {"font": "phu_de", "co": 60, "dam": 800, "mau": TRANG, "mau_noi": VANG, "vien": [{"w": 8, "mau": "#000"}], "hoa": False},
-                "vi_tri": {"anchor": "bc", "x": 0.5, "y": 0.3, "so_voi": "khung"}, "anim": {"vao": {"kieu": "pop", "dai": 0.12, "ease": "out", "tu": {"scale": 0.9}}}},
-     "mau_loi": ["Ba", "lỗi", "khi", "quay", "video", "dọc"]},
-    {"id": "gach_chan_ve_dan", "ten": "Gạch chân vẽ dần", "mo_ta": "Chữ nhấn + đường gạch chân màu nhấn vẽ dần từ trái sang trong 0,4 s.",
-     "lop": [{"id": "chu", "kieu": "chu", "t0": 0.2, "t1": 2.8, "noi_dung": {"text": "QUAN TRỌNG"},
-              "kieu_dang": {"font": "tieu_de", "co": 96, "dam": 900, "mau": TRANG, "can": "giua", "hoa": True},
-              "vi_tri": {"anchor": "mc", "x": 0.5, "y": 0.4, "so_voi": "khung"}, "anim": {"vao": {"kieu": "fade", "dai": 0.25}}},
-             {"id": "gach", "kieu": "duong", "t0": 0.5, "t1": 2.8, "noi_dung": {"loai": "gach_chan", "tu": [0.12, 0.455], "den": [0.88, 0.455]},
-              "kieu_dang": {"w": 10, "mau": VANG, "ve": 0.4}}]},
-    {"id": "khung_khoanh", "ten": "Khung khoanh", "mo_ta": "Khung bo góc màu nhấn vẽ dần quanh vùng cần chú ý + nhãn nhỏ ở góc.",
-     "lop": [{"id": "khung", "kieu": "duong", "t0": 0.2, "t1": 2.8, "noi_dung": {"loai": "khung", "tu": [0.2, 0.28], "den": [0.8, 0.62]},
-              "kieu_dang": {"w": 7, "mau": VANG, "ve": 0.6, "bo": 18}},
-             {"id": "nhan", "kieu": "the", "t0": 0.8, "t1": 2.8, "noi_dung": {"text": "lỗi 1"},
-              "kieu_dang": {"hinh": "rect", "mau": VANG, "bo": 8, "dem": [16, 8], "chu": {"co": 32, "mau": "#111", "dam": 800}},
-              "vi_tri": {"anchor": "bl", "x": 0.2, "y": 0.27, "so_voi": "khung"}, "anim": {"vao": {"kieu": "pop", "dai": 0.2, "ease": "back"}}}]},
-    {"id": "anh_ken_burns", "ten": "Ảnh Ken Burns", "mo_ta": "Ảnh minh hoạ bo góc, viền trắng, bóng; zoom chậm 1,0 → 1,08 suốt thời gian hiện.",
-     "lop": {"id": "anh1", "kieu": "hinh", "t0": 0.0, "t1": 3.0, "noi_dung": {"duong": "<id kho|đường dẫn>"},
-             "kieu_dang": {"fit": "cover", "bo": 24, "vien": {"w": 4, "mau": TRANG}, "bong": [{"x": 0, "y": 18, "mo": 30, "mau": "#000a"}]},
-             "vi_tri": {"anchor": "mc", "x": 0.5, "y": 0.45, "w": 0.8, "h": 0.4}, "anim": {"vao": {"kieu": "fade", "dai": 0.3}, "ken_burns": {"z": [1.0, 1.08]}}}},
-    {"id": "flash_chuyen_canh", "ten": "Flash chuyển cảnh", "mo_ta": "Chớp trắng 0,2 s tại mốc cắt kèm zoom nhẹ, dùng giữa hai cảnh.",
-     "chuyen_canh": [{"t": 1.5, "kieu": "flash", "dai": 0.2}], "camera": [{"t": 1.5, "z": 1.0}, {"t": 1.5, "z": 1.1, "dai": 0}, {"t": 2.2, "z": 1.0, "ease": "out", "dai": 0.7}]},
-    {"id": "chu_typewriter", "ten": "Chữ typewriter", "mo_ta": "Chữ hiện từng ký tự (0,05 s/ký tự) với con trỏ nhấp nháy, nền hộp tối.",
-     "lop": {"id": "cau", "kieu": "chu", "t0": 0.2, "t1": 2.9, "noi_dung": {"text": "Bạn có biết…\n90% video bị lướt?"},
-             "kieu_dang": {"font": "nhan", "co": 56, "dam": 600, "mau": TRANG, "can": "trai", "nen": {"mau": "#111d", "dem": [26, 20], "bo": 14}, "rong_max": 0.86},
-             "vi_tri": {"anchor": "ml", "x": 0.07, "y": 0.4, "so_voi": "khung"},
-             "anim": {"vao": {"kieu": "typewriter", "dai": 1.4}, "ra": {"kieu": "fade", "dai": 0.2}}}},
-]
+
+def _hd():
+    from ai import hop_dong
+    return hop_dong
+
+
+# ============================================================================= danh mục KHẢ NĂNG (không giá trị)
+def _ts_chu(goc=""):
+    """tham số kiểu dáng chữ — mô tả kiểu + miền, không có giá trị mẫu"""
+    hd = _hd()
+    p = goc
+    return {
+        f"{p}kieu_dang.font": "vai font (tieu_de | phu_de | nhan — theo font của quyết định kênh) hoặc id kho font / họ font",
+        f"{p}kieu_dang.co": "cỡ chữ: px trên khung thiết kế (số > 0)",
+        f"{p}kieu_dang.dam": "độ đậm 100–900",
+        f"{p}kieu_dang.mau": "màu chữ #RRGGBB hoặc #RRGGBBAA",
+        f"{p}kieu_dang.gradient": "{mau: [#…, #…], goc: độ 0–360} hoặc null",
+        f"{p}kieu_dang.vien": "[{w: px ≥ 0, mau: #…}] hoặc null",
+        f"{p}kieu_dang.bong": "[{x: px, y: px, mo: px ≥ 0, mau: #…}] hoặc null",
+        f"{p}kieu_dang.nen": "{mau: #…, dem: [ngang, dọc] px, bo: px} hoặc null",
+        f"{p}kieu_dang.hoa": "true | false (viết hoa)",
+        f"{p}kieu_dang.can": " | ".join(hd.CAN),
+        f"{p}kieu_dang.rong_max": "bề rộng xếp dòng: tỉ lệ khung (0–1] hoặc px",
+    }
+
+
+def _ts_vi_tri():
+    hd = _hd()
+    return {"vi_tri.anchor": " | ".join(hd.ANCHOR), "vi_tri.x / vi_tri.y": "toạ độ 0–1 so với `so_voi`",
+            "vi_tri.so_voi": " | ".join(hd.SO_VOI), "vi_tri.w / vi_tri.h": "(tuỳ chọn) tỉ lệ khung 0–1 hoặc px"}
+
+
+def _ts_anim():
+    hd = _hd()
+    return {"anim.vao.kieu / anim.ra.kieu": " | ".join(hd.ANIM_KIEU), "anim.vao.dai / anim.ra.dai": "giây ≥ 0",
+            "anim.vao.ease / anim.ra.ease": " | ".join(hd.EASE),
+            "anim.vao.tu / anim.ra.toi": "trạng thái đầu/cuối {scale, opacity 0–1, x px, y px, rot độ, blur px}",
+            "anim.tach": " | ".join(hd.TACH), "anim.so_le": "giây giữa hai phần khi tách (≥ 0)"}
+
+
+def _noi(*ds):
+    r = {}
+    for d in ds:
+        r.update(d)
+    return r
+
+
+def _kha_nang():
+    """→ [mục]: id, ten, mo_ta, khung (cấu trúc để chép — không giá trị), tham_so (khoá → miền), xem (cách dựng xem trước)"""
+    hd = _hd()
+    ds = []
+    noi_chu = {"text": "<lời của video>"}
+    tg = {"t0": "<giây thành phẩm>", "t1": "<giây thành phẩm>"}
+    for k in [x for x in hd.ANIM_KIEU if x != "none"]:
+        ds.append({"id": f"chu_vao_{k}", "ten": f"Chữ — kiểu vào `{k}`",
+                   "mo_ta": f"Lớp chữ hiện bằng kiểu vào `{k}` của engine. Cỡ, màu, font, độ dài, ease, trạng thái đầu do kênh/AI quyết.",
+                   "khung": {"lop": dict({"id": "<id>", "kieu": "chu", "noi_dung": noi_chu, "anim": {"vao": {"kieu": k}}}, **tg)},
+                   "tham_so": _noi(_ts_chu(), _ts_vi_tri(), _ts_anim()),
+                   "xem": {"lop": [{"id": "chu", "kieu": "chu", "noi_dung": {"text": CHU_XEM}, "anim": {"vao": {"kieu": k}}}]}})
+    for t in [x for x in hd.TACH if x in ("tu", "ky_tu")]:
+        ds.append({"id": f"chu_tach_{t}", "ten": "Chữ tách " + ("từng từ" if t == "tu" else "từng ký tự"),
+                   "mo_ta": f"Lớp chữ chia phần (`anim.tach: {t}`), mỗi phần vào lệch nhau `anim.so_le` giây theo kiểu vào của kênh.",
+                   "khung": {"lop": dict({"id": "<id>", "kieu": "chu", "noi_dung": noi_chu, "anim": {"tach": t}}, **tg)},
+                   "tham_so": _noi(_ts_chu(), _ts_vi_tri(), _ts_anim()),
+                   "xem": {"lop": [{"id": "chu", "kieu": "chu", "noi_dung": {"text": CHU_XEM}, "anim": {"tach": t}}]}})
+    ds.append({"id": "the", "ten": "Thẻ (chữ trong hình nền)",
+               "mo_ta": "Lớp `the`: chữ (± icon) nằm trong hình nền pill/chữ nhật. Hình, màu, bo, đệm, bóng, chữ do kênh/AI quyết.",
+               "khung": {"lop": dict({"id": "<id>", "kieu": "the", "noi_dung": {"text": "<chữ thẻ>", "icon": "<id kho icon | null>"}}, **tg)},
+               "tham_so": _noi({"kieu_dang.hinh": "pill | rect", "kieu_dang.mau": "màu nền #…", "kieu_dang.bo": "px ≥ 0",
+                                "kieu_dang.dem": "[ngang, dọc] px", "kieu_dang.vien": "{w: px, mau: #…} hoặc null",
+                                "kieu_dang.bong": "[{x, y, mo, mau}] hoặc null"}, _ts_chu("kieu_dang.chu."), _ts_vi_tri(), _ts_anim()),
+               "xem": {"lop": [{"id": "the", "kieu": "the", "noi_dung": {"text": CHU_XEM}}]}})
+    for loai, ten, mo in (("gach_chan", "Đường gạch chân vẽ dần", "Lớp `duong` loại gạch chân: nét vẽ dần từ điểm `tu` tới `den`."),
+                          ("khung", "Khung vẽ dần", "Lớp `duong` loại khung: viền hình chữ nhật vẽ dần quanh vùng `tu`–`den`.")):
+        xem = {"loai": loai, "tu": [0.2, 0.6], "den": [0.8, 0.6]} if loai == "gach_chan" else {"loai": loai, "tu": [0.15, 0.4], "den": [0.85, 0.6]}
+        ds.append({"id": f"duong_{loai}", "ten": ten, "mo_ta": mo + " Dày nét, giây vẽ, ease, màu do kênh/AI quyết.",
+                   "khung": {"lop": dict({"id": "<id>", "kieu": "duong", "noi_dung": {"loai": loai, "tu": "[x, y] 0–1", "den": "[x, y] 0–1"}}, **tg)},
+                   "tham_so": {"kieu_dang.w": "dày nét px > 0", "kieu_dang.ve": "giây vẽ ≥ 0", "kieu_dang.ease": " | ".join(hd.EASE),
+                               "kieu_dang.mau": "màu #…", "kieu_dang.bo": "(khung) bo góc px ≥ 0"},
+                   "xem": {"lop": ([{"id": "chu", "kieu": "chu", "noi_dung": {"text": CHU_XEM}}] if loai == "gach_chan" else [])
+                           + [{"id": "duong", "kieu": "duong", "noi_dung": xem}]}})
+    ds.append({"id": "hinh", "ten": "Ảnh / hình minh hoạ",
+               "mo_ta": "Lớp `hinh` từ id kho hoặc đường dẫn: fit, bo góc, viền, bóng; `anim.ken_burns.z` [đầu, cuối] để phóng chậm (AI ghi).",
+               "khung": {"lop": dict({"id": "<id>", "kieu": "hinh", "noi_dung": {"duong": "<id kho | đường dẫn>"}}, **tg)},
+               "tham_so": _noi({"kieu_dang.fit": "cover | contain", "kieu_dang.bo": "px ≥ 0", "kieu_dang.vien": "{w, mau} hoặc null",
+                                "kieu_dang.bong": "[{x, y, mo, mau}] hoặc null", "anim.ken_burns.z": "[đầu, cuối] ≥ 1",
+                                "anim.ken_burns.ease": " | ".join(hd.EASE)}, _ts_vi_tri(), _ts_anim()),
+               "xem": {"lop": [{"id": "hinh", "kieu": "hinh", "noi_dung": {"duong": "<anh_mau>"}, "vi_tri": {"w": 0.8, "h": 0.45}}]}})
+    ds.append({"id": "phu_de_karaoke", "ten": "Phụ đề karaoke",
+               "mo_ta": "Phụ đề theo cụm lời, từ đang nói tô màu nổi (`phu_de.karaoke`). Chế độ, số chữ/cụm, kiểu dáng, vị trí, màu nổi do kênh/AI quyết.",
+               "khung": {"phu_de": {"karaoke": True}},
+               "tham_so": _noi({"phu_de.che_do": "cum | tat | …(theo hop_dong)", "phu_de.toi_da_chu": "số ký tự tối đa mỗi cụm > 0",
+                                "phu_de.mau_noi": "màu từ đang nói #…", "phu_de.hien": "noi | dan", "phu_de.keo_dai": "giây ≥ 0",
+                                "phu_de.lang_ngat": "giây lặng để ngắt cụm ≥ 0", "phu_de.tween": "giây ≥ 0"},
+                               _ts_chu("phu_de."), {"phu_de.vi_tri": "như vi_tri", "phu_de.anim": "như anim"}),
+               "xem": {"phu_de": {"karaoke": True}, "tu": "Phụ đề xem trước theo từng từ nói"}})
+    ds.append({"id": "chuyen_canh_flash", "ten": "Chuyển cảnh flash",
+               "mo_ta": "Chớp sáng tại mốc cắt (`chuyen_canh[].kieu: flash`). Độ dài và tỉ lệ sáng lên/tắt dần do kênh/AI quyết.",
+               "khung": {"chuyen_canh": [{"t": "<giây mốc cắt>", "kieu": "flash"}]},
+               "tham_so": {"chuyen_canh[].dai": "giây 0–2 (thiếu → quyết định kênh chuyen_canh.flash_dai)",
+                           "chuyen_canh[].len": "tỉ lệ phần sáng lên 0,05–0,95 (thiếu → chuyen_canh.flash_len)"},
+               "xem": {"chuyen_canh": "flash"}})
+    ds.append({"id": "chuyen_canh_zoom", "ten": "Chuyển cảnh zoom",
+               "mo_ta": "Phóng dần tới mốc cắt rồi thu về (`chuyen_canh[].kieu: zoom`), dựng bằng camera của engine. Độ phóng, độ dài do kênh/AI quyết.",
+               "khung": {"chuyen_canh": [{"t": "<giây mốc cắt>", "kieu": "zoom"}]},
+               "tham_so": {"chuyen_canh[].dai": "giây 0–2 (thiếu → chuyen_canh.zoom_dai)", "chuyen_canh[].z": "độ phóng 1,01–2 (thiếu → chuyen_canh.zoom_z)"},
+               "xem": {"chuyen_canh": "zoom"}})
+    return ds
+
+
+def danh_sach_mau():
+    """danh mục khả năng (giữ tên hàm cũ cho người gọi/kiểm thử)"""
+    return _kha_nang()
+
+
+# ============================================================================= quyết định kênh dùng để xem trước
+def _thu_muc_ho_so():
+    return chung.duong("ho_so")
+
+
+def quyet_dinh_xem(ho_so=None):
+    """→ (qd | None, tên hồ sơ | None, đường tệp | None). ho_so=None → hồ sơ có quyet-dinh.json sửa gần nhất (kênh vừa dùng). CHỈ ĐỌC."""
+    goc = _thu_muc_ho_so()
+    if ho_so:
+        ung = [os.path.join(goc, str(ho_so), "quyet-dinh.json")]
+    else:
+        ung = sorted(glob.glob(os.path.join(goc, "*", "quyet-dinh.json")), key=lambda p: -os.path.getmtime(p))
+    for p in ung:
+        qd = chung.doc_json(p)
+        if isinstance(qd, dict) and qd:
+            return qd, os.path.basename(os.path.dirname(p)), p
+    return None, None, None
+
+
+def _khoa_phien(qd_p):
+    """khoá hạn của danh-sach.json: danh mục + mã engine (mtime dung/*.py, tệp này) + tệp quyết định kênh (đường, mtime, cỡ)"""
+    g = os.path.dirname(os.path.abspath(__file__))
+    tep = [os.path.abspath(__file__)] + sorted(glob.glob(os.path.join(os.path.dirname(g), "dung", "*.py")))
+    m = [round(os.path.getmtime(p), 3) for p in tep if os.path.isfile(p)]
+    q = None
+    if qd_p and os.path.isfile(qd_p):
+        st = os.stat(qd_p)
+        q = [os.path.basename(os.path.dirname(qd_p)), round(st.st_mtime, 3), st.st_size]
+    return chung.bam({"phien": PHIEN_DANH_MUC, "m": m, "q": q, "khung": [W, H, FPS, DAI, W_TK, H_TK]})
 
 
 def _thu_muc():
@@ -77,485 +179,315 @@ def _thu_muc():
     return d
 
 
-def _tu_cheat_sheet():
-    """khối ```json trong ai/cheat_sheet.md có "id" + "kieu" (1 lớp) hoặc "lop" → thêm hiệu ứng"""
-    p = os.path.join(chung.duong("app"), "ai", "cheat_sheet.md")
-    ra = []
-    if not os.path.isfile(p):
-        return ra
-    try:
-        md = open(p, "r", encoding="utf-8").read()
-    except Exception:
-        return ra
-    for kh in re.findall(r"```(?:json|jsonc)\s*(.*?)```", md, re.S):
-        kh = re.sub(r"//[^\n]*", "", kh)
+# ============================================================================= engine thật
+class _Kho:
+    def lay(self, id_):
         try:
-            j = json.loads(kh)
+            from kho import tim
+            return tim.lay(id_)
         except Exception:
-            continue
-        if isinstance(j, dict) and j.get("kieu") and j.get("id"):
-            ra.append({"id": "cs_" + chung.slug(j["id"]), "ten": f"Cheat sheet: {j['id']}", "mo_ta": "Ví dụ từ ai/cheat_sheet.md", "lop": j})
-        elif isinstance(j, dict) and isinstance(j.get("lop"), list):
-            for l in j["lop"]:
-                if isinstance(l, dict) and l.get("kieu") and l.get("id"):
-                    ra.append({"id": "cs_" + chung.slug(l["id"]), "ten": f"Cheat sheet: {l['id']}", "mo_ta": "Ví dụ từ ai/cheat_sheet.md", "lop": l})
+            return None
+
+
+def _giai_font(ten, qd):
+    """vai | id kho | họ font | đường dẫn → tệp font CÓ trong kho máy này, hoặc None (không mượn font khác — xem trước phải đúng font kênh)"""
+    if isinstance(ten, str) and os.path.isfile(ten):
+        return ten
+    gia = ((qd or {}).get("font") or {}).get(ten, ten) if isinstance(ten, str) else None
+    if not isinstance(gia, str) or not gia.strip():
+        return None
+    if os.path.isfile(gia):
+        return gia
+    try:
+        from kho import tim
+        m = tim.lay(gia)
+        if m and m.get("duong") and os.path.isfile(m["duong"]):
+            return m["duong"]
+        can = chung.khong_dau(gia).lower().strip()
+        dam = ((qd or {}).get("chu") or {}).get("dam")
+        ung = [x for x in tim.tat_ca() if x.get("loai") == "font" and x.get("duong") and os.path.isfile(x["duong"])
+               and chung.khong_dau(str((x.get("so_do") or {}).get("ho") or x.get("ten") or "")).lower().strip() == can]
+        if not ung:
+            return None
+        ung.sort(key=lambda x: (bool((x.get("so_do") or {}).get("nghieng")), not x.get("du_dau"),
+                                abs(float((x.get("so_do") or {}).get("dam") or 400) - float(dam if isinstance(dam, (int, float)) else 400))))
+        return ung[0]["duong"]
+    except Exception:
+        return None
+
+
+def tao_ctx(qd):
+    """Ctx của engine (dung.lop.Ctx — đối tượng có .W .H .fps .quyet_dinh, như dung.tao_ctx) cho khung thiết kế xem trước.
+    Font chỉ lấy trong kho; không có → ThieuTruong rõ ràng (không lặng lẽ dùng font mặc định của máy)."""
+    from dung import lop as L
+
+    class CtxXem(L.Ctx):
+        def font_file(self, ten):
+            p = _giai_font(ten, qd)
+            if p:
+                return p
+            gia = ((qd or {}).get("font") or {}).get(ten, ten) if isinstance(ten, str) else ten
+            raise L.ThieuTruong(f"font.{ten}", f"font `{gia}` của kênh chưa có trong kho máy này (thêm font vào kho rồi bấm dựng lại)")
+    ctx = CtxXem(W_TK, H_TK, FPS, kho=_Kho(), quyet_dinh=qd if isinstance(qd, dict) else None)
+    ctx.pc = {}
+    return ctx
+
+
+def _mat_ve(sk):
+    """mặt vẽ RGBA 8 bit (đúng -pix_fmt rgba của ffmpeg; mặc định N32 của Windows là BGRA)"""
+    return sk.Surface.MakeRaster(sk.ImageInfo.Make(W_TK, H_TK, sk.kRGBA_8888_ColorType, sk.kPremul_AlphaType))
+
+
+def _nen(c, sk):
+    """khung xem trước trung tính: xám phẳng + lưới mảnh (thấy vị trí/chuyển động) — không phải nền video"""
+    c.clear(sk.Color(*NEN_XEM))
+    p = sk.Paint(Color=sk.Color(*LUOI_XEM), StrokeWidth=2, Style=sk.Paint.kStroke_Style)
+    b = W_TK // 12
+    for x in range(0, W_TK + 1, b):
+        c.drawLine(x, 0, x, H_TK, p)
+    for y in range(0, H_TK + 1, b):
+        c.drawLine(0, y, W_TK, y, p)
+
+
+def _spec_xem(s):
+    s = json.loads(json.dumps(s))
+    s.setdefault("t0", T0_XEM); s.setdefault("t1", T1_XEM)
+    nd = s.get("noi_dung") or {}
+    if nd.get("duong") == "<anh_mau>":
+        from kho import xem_truoc
+        nd["duong"] = xem_truoc.mau_anh()
+    return s
+
+
+def _lop_xem(hu, ctx):
+    """→ [(lớp engine, t0)]"""
+    from dung import lop as L
+    x = hu["xem"]
+    if "phu_de" in x:
+        tus, n = x["tu"].split(), len(x["tu"].split())
+        buoc = (T1_XEM - T0_XEM) / n
+        loi = {"tu": [{"w": w, "a": round(T0_XEM + i * buoc, 3), "b": round(T0_XEM + (i + 1) * buoc - 0.02, 3)} for i, w in enumerate(tus)]}
+        return [(l, l.t0) for l in L.phu_de_sang_lop(loi, [], x["phu_de"], ctx)]
+    ra = []
+    for s in x.get("lop") or []:
+        l = L.tao_lop(_spec_xem(s), ctx)
+        ra.append((l, l.t0))
     return ra
 
 
-def danh_sach_mau():
-    ds = list(MAU)
-    co = {h["id"] for h in ds}
-    for h in _tu_cheat_sheet():
-        if h["id"] not in co:
-            ds.append(h); co.add(h["id"])
-    return ds
-
-
-# ============================================================================= bộ vẽ dự phòng (skia)
-def _ease(ten, u):
-    u = min(1.0, max(0.0, u))
-    if ten == "in":
-        return u * u
-    if ten == "out":
-        return 1 - (1 - u) ** 2
-    if ten == "in_out":
-        return 2 * u * u if u < 0.5 else 1 - (-2 * u + 2) ** 2 / 2
-    if ten == "back":
-        c1, c3 = 1.70158, 2.70158
-        return 1 + c3 * (u - 1) ** 3 + c1 * (u - 1) ** 2
-    if ten == "expo":
-        return 1 if u >= 1 else 1 - 2 ** (-10 * u)
-    if ten == "spring":
-        return 1 - math.exp(-6 * u) * math.cos(10 * u)
-    return u
-
-
-def _mau(s, a=1.0):
-    import skia
-    s = s.lstrip("#")
-    if len(s) == 3:
-        s = "".join(c * 2 for c in s)
-    r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
-    al = int(s[6:8], 16) if len(s) >= 8 else 255
-    return skia.Color(r, g, b, int(al * a))
-
-
-class _Ve:
-    """bộ vẽ dự phòng: dựng hiệu ứng bằng skia cho đúng tinh thần spec (không phải engine thật)"""
-
-    def __init__(self):
-        import skia
-        self.sk = skia
-        self.tf_dam = self._font_kho(900) or skia.Typeface("Segoe UI", skia.FontStyle.Bold()) or skia.Typeface.MakeDefault()
-        self.tf_thuong = self._font_kho(600) or skia.Typeface("Segoe UI", skia.FontStyle.Normal()) or skia.Typeface.MakeDefault()
-        self.anh = self._anh_mau()
-
-    def _font_kho(self, dam):
-        try:
-            from kho import tim
-            uu = ["poppins", "be vietnam", "montserrat", "inter", "roboto", "segoe"]
-            ung = [m for m in tim.tat_ca() if m["loai"] == "font" and m.get("du_dau") and not m["so_do"].get("nghieng")]
-            if not ung:
-                return None
-            ung.sort(key=lambda m: (next((i for i, u in enumerate(uu) if u in chung.khong_dau(m["ten"])), 99), abs((m["so_do"].get("dam") or 400) - dam)))
-            return self.sk.Typeface.MakeFromFile(ung[0]["duong"])
-        except Exception:
-            return None
-
-    def _anh_mau(self):
-        try:
-            from kho import xem_truoc
-            p = xem_truoc.mau_anh()
-            return self.sk.Image.open(p)
-        except Exception:
-            return None
-
-    # ---- nền chung: gradient tối + vùng "mặt" mờ để thấy vị trí lớp
-    def nen(self, c, t, mau=("#141622", "#07080c")):
-        sk = self.sk
-        p = sk.Paint(Shader=sk.GradientShader.MakeLinear([sk.Point(0, 0), sk.Point(0, H)], [_mau(mau[0]), _mau(mau[1])]))
-        c.drawRect(sk.Rect.MakeWH(W, H), p)
-        g = sk.Paint(AntiAlias=True, Color=sk.Color(255, 255, 255, 14), MaskFilter=sk.MaskFilter.MakeBlur(sk.kNormal_BlurStyle, 60))
-        c.drawOval(sk.Rect.MakeXYWH(W * 0.28, H * 0.5, W * 0.44, H * 0.3), g)
-        pv = sk.Paint(Color=sk.Color(255, 255, 255, 10), StrokeWidth=1, Style=sk.Paint.kStroke_Style)
-        for x in range(0, W, 60):
-            c.drawLine(x, 0, x, H, pv)
-        for y in range(0, H, 60):
-            c.drawLine(0, y, W, y, pv)
-
-    def chu(self, c, text, x, y, co, mau=TRANG, dam=True, can="giua", vien=None, gradient=None, opacity=1.0, scale=1.0, bong=None):
-        sk = self.sk
-        font = sk.Font(self.tf_dam if dam else self.tf_thuong, co)
-        font.setSubpixel(True)
-        w = font.measureText(text)
-        x0 = x - w / 2 if can == "giua" else (x - w if can == "phai" else x)
-        c.save()
-        c.translate(x0 + w / 2, y)
-        c.scale(scale, scale)
-        if bong:
-            pb = sk.Paint(AntiAlias=True, Color=_mau("#000000", 0.6 * opacity), MaskFilter=sk.MaskFilter.MakeBlur(sk.kNormal_BlurStyle, bong))
-            c.drawString(text, -w / 2, bong * 0.6, font, pb)
-        if vien:
-            pv = sk.Paint(AntiAlias=True, Color=_mau(vien[1], opacity), Style=sk.Paint.kStroke_Style, StrokeWidth=vien[0], StrokeJoin=sk.Paint.kRound_Join)
-            c.drawString(text, -w / 2, 0, font, pv)
-        p = sk.Paint(AntiAlias=True, Color=_mau(mau, opacity))
-        if gradient:
-            p.setShader(sk.GradientShader.MakeLinear([sk.Point(-w / 2, -co), sk.Point(w / 2, 0)], [_mau(gradient[0], opacity), _mau(gradient[1], opacity)]))
-        c.drawString(text, -w / 2, 0, font, p)
-        c.restore()
-        return w
-
-    def do_chu(self, text, co, dam=True):
-        return self.sk.Font(self.tf_dam if dam else self.tf_thuong, co).measureText(text)
-
-    def pill(self, c, x, y, w, h, mau, bo, vien=None, opacity=1.0, bong=True):
-        sk = self.sk
-        r = sk.Rect.MakeXYWH(x, y, w, h)
-        if bong:
-            pb = sk.Paint(AntiAlias=True, Color=_mau("#000000", 0.5 * opacity), MaskFilter=sk.MaskFilter.MakeBlur(sk.kNormal_BlurStyle, 14))
-            c.drawRoundRect(sk.Rect.MakeXYWH(x, y + 10, w, h), bo, bo, pb)
-        c.drawRoundRect(r, bo, bo, sk.Paint(AntiAlias=True, Color=_mau(mau, opacity)))
-        if vien:
-            c.drawRoundRect(r, bo, bo, sk.Paint(AntiAlias=True, Color=_mau(vien[1], opacity), Style=sk.Paint.kStroke_Style, StrokeWidth=vien[0]))
-
-    # ---- từng hiệu ứng
-    def hook_pop_tach_tu(self, c, t):
-        self.nen(c, t)
-        dong = ["3 LỖI", "KHI QUAY"]
-        co, dem = 100, 0
-        y0 = H * 0.3 - 40
-        for i, d in enumerate(dong):
-            tu = d.split(" ")
-            widths = [self.do_chu(w, co) + 44 for w in tu]
-            tong = sum(widths) + 16 * (len(tu) - 1)
-            x = W / 2 - tong / 2
-            for j, w in enumerate(tu):
-                k = dem; dem += 1
-                lt = t - (0.2 + k * 0.08)
-                u = _ease("back", lt / 0.32) if lt >= 0 else 0
-                if lt < 0:
-                    x += widths[j] + 16; continue
-                op = min(1, lt / 0.15)
-                if t > 2.6:
-                    op *= max(0, 1 - (t - 2.6) / 0.2)
-                dy = 24 * (1 - min(1, lt / 0.32))
-                sc = 0.6 + 0.4 * u
-                cx, cy = x + widths[j] / 2, y0 + i * 150 + dy
-                c.save(); c.translate(cx, cy); c.scale(sc, sc)
-                self.pill(c, -widths[j] / 2, -co * 1.02, widths[j], co * 1.32, VANG, 18, opacity=op)
-                self.chu(c, w, 0, 0, co, "#111111", opacity=op)
-                c.restore()
-                x += widths[j] + 16
-
-    def chu_gradient_truot(self, c, t):
-        self.nen(c, t)
-        lt = t - 0.2
-        if lt < 0:
-            return
-        u = _ease("out", lt / 0.4)
-        op = min(1, lt / 0.25) * (max(0, 1 - (t - 2.8) / 0.2) if t > 2.8 else 1)
-        dx = -80 * (1 - u)
-        for i, d in enumerate(["EDIT NHANH", "GẤP 3 LẦN"]):
-            self.chu(c, d, W / 2 + dx, H * 0.32 + i * 118, 104, gradient=(TRANG, XANH), opacity=op, bong=12)
-
-    def pill_slide(self, c, t):
-        self.nen(c, t)
-        lt = t - 0.2
-        if lt < 0:
-            return
-        u = _ease("out", lt / 0.3)
-        op = min(1, lt / 0.2) * (max(0, 1 - (t - 2.8) / 0.2) if t > 2.8 else 1)
-        text = "97% người mới mắc"
-        co = 42; w = self.do_chu(text, co) + 64 + 34; h = 84
-        x = W / 2 - w / 2 - 60 * (1 - u); y = H * 0.66
-        self.pill(c, x, y, w, h, "#111111cc", 42, vien=(2, VANG), opacity=op)
-        c.drawCircle(x + 40, y + h / 2, 10, self.sk.Paint(AntiAlias=True, Color=_mau(VANG, op)))
-        self.chu(c, text, x + 66, y + h / 2 + co * 0.36, co, TRANG, can="trai", opacity=op)
-
-    def the_so_lon(self, c, t):
-        self.nen(c, t)
-        lt = t - 0.2
-        if lt >= 0:
-            u = _ease("back", lt / 0.35)
-            op = min(1, lt / 0.15) * (max(0, 1 - (t - 2.8) / 0.2) if t > 2.8 else 1)
-            self.chu(c, "97%", W / 2, H * 0.42 + 70, 210, gradient=(VANG, "#FF7A00"), opacity=op, scale=0.5 + 0.5 * u, bong=16)
-        lt2 = t - 0.5
-        if lt2 >= 0:
-            u = _ease("out", lt2 / 0.3)
-            op = u * (max(0, 1 - (t - 2.8) / 0.2) if t > 2.8 else 1)
-            self.chu(c, "người mới mắc lỗi này", W / 2, H * 0.56 + 20 * (1 - u), 44, TRANG, dam=False, opacity=op)
-
-    def phu_de_karaoke(self, c, t):
-        self.nen(c, t)
-        tu = ["Ba", "lỗi", "khi", "quay", "video", "dọc"]
-        co = 54
-        ws = [self.do_chu(w, co) for w in tu]
-        tong = sum(ws) + 18 * (len(tu) - 1)
-        if tong > W * 0.9:
-            co = co * W * 0.9 / tong
-            ws = [self.do_chu(w, co) for w in tu]
-            tong = sum(ws) + 18 * (len(tu) - 1)
-        x = W / 2 - tong / 2; y = H * 0.7
-        for i, w in enumerate(tu):
-            tb = 0.3 + i * 0.4
-            dang = tb <= t < tb + 0.4
-            qua = t >= tb + 0.4
-            mau = VANG if dang else TRANG
-            sc = 1.0
-            if dang:
-                sc = 0.9 + 0.1 * _ease("out", (t - tb) / 0.12)
-            self.chu(c, w, x + ws[i] / 2, y, co, mau, vien=(8, "#000000"), scale=sc)
-            x += ws[i] + 18
-
-    def gach_chan_ve_dan(self, c, t):
-        self.nen(c, t)
-        lt = t - 0.2
-        if lt < 0:
-            return
-        op = min(1, lt / 0.25)
-        self.chu(c, "QUAN TRỌNG", W / 2, H * 0.4, 92, TRANG, opacity=op, bong=10)
-        lt2 = t - 0.5
-        if lt2 >= 0:
-            u = _ease("out", lt2 / 0.4)
-            x0, x1 = W * 0.12, W * 0.88
-            p = self.sk.Paint(AntiAlias=True, Color=_mau(VANG), StrokeWidth=10, StrokeCap=self.sk.Paint.kRound_Cap)
-            c.drawLine(x0, H * 0.455, x0 + (x1 - x0) * u, H * 0.455, p)
-
-    def khung_khoanh(self, c, t):
-        sk = self.sk
-        self.nen(c, t)
-        lt = t - 0.2
-        if lt < 0:
-            return
-        u = _ease("in_out", lt / 0.6)
-        r = sk.Rect.MakeLTRB(W * 0.2, H * 0.28, W * 0.8, H * 0.62)
-        path = sk.Path(); path.addRRect(sk.RRect.MakeRectXY(r, 18, 18))
-        pm = sk.PathMeasure(path, False)
-        seg = sk.Path()
-        pm.getSegment(0, pm.getLength() * u, seg, True)
-        c.drawPath(seg, sk.Paint(AntiAlias=True, Color=_mau(VANG), Style=sk.Paint.kStroke_Style, StrokeWidth=7, StrokeCap=sk.Paint.kRound_Cap))
-        lt2 = t - 0.8
-        if lt2 >= 0:
-            s = 0.6 + 0.4 * _ease("back", lt2 / 0.2)
-            c.save(); c.translate(W * 0.2 + 46, H * 0.27 - 20); c.scale(s, s)
-            self.pill(c, -46, -22, 92, 44, VANG, 8, bong=False)
-            self.chu(c, "lỗi 1", 0, 11, 30, "#111111")
-            c.restore()
-
-    def anh_ken_burns(self, c, t):
-        sk = self.sk
-        self.nen(c, t)
-        op = min(1, t / 0.3)
-        bw, bh = W * 0.8, H * 0.4
-        r = sk.Rect.MakeXYWH(W / 2 - bw / 2, H * 0.45 - bh / 2, bw, bh)
-        pb = sk.Paint(AntiAlias=True, Color=_mau("#000000", 0.6 * op), MaskFilter=sk.MaskFilter.MakeBlur(sk.kNormal_BlurStyle, 16))
-        c.drawRoundRect(sk.Rect.MakeXYWH(r.left(), r.top() + 18, bw, bh), 24, 24, pb)
-        c.save()
-        c.clipRRect(sk.RRect.MakeRectXY(r, 24, 24), True)
-        z = 1.0 + 0.08 * (t / DAI)
-        if self.anh:
-            iw, ih = self.anh.width(), self.anh.height()
-            s = max(bw / iw, bh / ih) * z
-            dw, dh = iw * s, ih * s
-            c.drawImageRect(self.anh, sk.Rect.MakeXYWH(r.centerX() - dw / 2, r.centerY() - dh / 2, dw, dh), sk.SamplingOptions(sk.FilterMode.kLinear), sk.Paint(Alpha=int(255 * op)))
-        else:
-            c.drawRect(r, sk.Paint(Shader=sk.GradientShader.MakeLinear([sk.Point(r.left(), r.top()), sk.Point(r.right(), r.bottom())], [_mau(XANH, op), _mau("#7c3aed", op)])))
-        c.restore()
-        c.drawRoundRect(r, 24, 24, sk.Paint(AntiAlias=True, Color=_mau(TRANG, op), Style=sk.Paint.kStroke_Style, StrokeWidth=4))
-
-    def flash_chuyen_canh(self, c, t):
-        sk = self.sk
-        if t < 1.5:
-            self.nen(c, t, ("#1b2a4a", "#0a0f1c"))
-            self.chu(c, "CẢNH 1", W / 2, H * 0.45, 90, TRANG, bong=10)
-        else:
-            z = 1.1 - 0.1 * _ease("out", (t - 1.5) / 0.7)
-            c.save(); c.translate(W / 2, H / 2); c.scale(z, z); c.translate(-W / 2, -H / 2)
-            self.nen(c, t, ("#3a1b2a", "#1c0a10"))
-            self.chu(c, "CẢNH 2", W / 2, H * 0.45, 90, VANG, bong=10)
-            c.restore()
-        d = abs(t - 1.5)
-        if t >= 1.4 and t <= 1.75:
-            a = (t - 1.4) / 0.1 if t < 1.5 else max(0, 1 - (t - 1.5) / 0.25)
-            c.drawRect(sk.Rect.MakeWH(W, H), sk.Paint(Color=_mau(TRANG, a)))
-
-    def chu_typewriter(self, c, t):
-        self.nen(c, t)
-        lt = t - 0.2
-        if lt < 0:
-            return
-        dong = ["Bạn có biết…", "90% video bị lướt?"]
-        tong = sum(len(d) for d in dong)
-        n = min(tong, int(lt / 0.05))
-        op = max(0, 1 - (t - 2.9) / 0.1) if t > 2.9 else 1
-        co = 52
-        bw = max(self.do_chu(d, co, dam=False) for d in dong) + 52
-        bh = co * 1.3 * len(dong) + 40
-        x0, y0 = W * 0.07, H * 0.4 - bh / 2
-        self.pill(c, x0, y0, bw, bh, "#111111dd", 14, opacity=op, bong=False)
-        con_lai = n
-        for i, d in enumerate(dong):
-            phan = d[:max(0, con_lai)]
-            con_lai -= len(d)
-            y = y0 + 26 + co * 0.85 + i * co * 1.3
-            w = self.chu(c, phan, x0 + 26, y, co, TRANG, dam=False, can="trai", opacity=op)
-            if (con_lai < 0 or (con_lai == 0 and i == len(dong) - 1)) and int(t * 2) % 2 == 0:
-                c.drawRect(self.sk.Rect.MakeXYWH(x0 + 26 + w + 6, y - co * 0.8, 4, co), self.sk.Paint(Color=_mau(VANG, op)))
-                break
-
-    def ve(self, hid, c, t):
-        ham = getattr(self, hid, None)
-        if ham is None:
-            raise RuntimeError("không có bộ vẽ dự phòng cho " + hid)
-        ham(c, t)
-
-
-# ============================================================================= engine thật (dung/)
-def _engine(hu, c, t, ctx):
-    """thử dựng bằng dung.lop (hợp đồng §5). Ném lỗi nếu engine chưa có."""
-    lop_mod = importlib.import_module("dung.lop")
-    import numpy as np, skia
-    specs = hu.get("lop")
-    if specs is None:
-        raise RuntimeError("hiệu ứng không có lớp để engine dựng")
-    specs = specs if isinstance(specs, list) else [specs]
-    if "lops" not in ctx:
-        ctx["lops"] = [lop_mod.tao_lop(s, ctx["ctx"]) for s in specs]
-    for lop, spec in zip(ctx["lops"], specs):
-        t0, t1 = float(spec.get("t0", 0)), float(spec.get("t1", DAI))
-        if not (t0 <= t < t1):
-            continue
-        x0, y0, x1, y1 = lop.hop()
-        rgba = lop.ve(t - t0)
-        if rgba is None:
-            continue
-        arr = np.ascontiguousarray(rgba, dtype=np.uint8)
-        img = skia.Image.fromarray(arr, skia.kRGBA_8888_ColorType)
-        c.drawImage(img, x0, y0)
-
-
-# ============================================================================= sinh video
-def _ghi_mp4(duong, khung_iter, poster=None):
-    """khung_iter: sinh bytes RGBA từng khung → mp4 h264"""
-    cmd = [chung.duong("ffmpeg"), "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-movflags", "+faststart", duong]
+def _ghi_mp4(duong, khung_iter, vf, w_vao=None, h_vao=None):
+    """khung_iter: bytes RGBA w_vao×h_vao (mặc định khung thiết kế) từng khung → mp4 h264 W×H (CPU, libx264). Ghi tệp tạm rồi os.replace."""
+    w_vao, h_vao = w_vao or W_TK, h_vao or H_TK
+    tmp = duong + f".{os.getpid()}.tmp.mp4"
+    cmd = [chung.duong("ffmpeg"), "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{w_vao}x{h_vao}", "-r", str(FPS), "-i", "-",
+           "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-movflags", "+faststart", tmp]
     e = dict(os.environ); e.setdefault("PYTHONUTF8", "1")
     pr = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=e, creationflags=chung._NO_WINDOW)
+    err = ""
     try:
-        for b in khung_iter:
-            pr.stdin.write(b)
+        try:
+            for b in khung_iter:
+                pr.stdin.write(b)
+        finally:
+            try:
+                pr.stdin.close()
+            except OSError:
+                pass
+            err = pr.stderr.read().decode("utf-8", "replace")
+            pr.wait(timeout=300)
+        if pr.returncode != 0:
+            raise RuntimeError("ffmpeg: " + err[-200:])
+        os.replace(tmp, duong)
+    except BaseException:
+        if pr.poll() is None:
+            pr.kill()
+        raise
     finally:
-        pr.stdin.close()
-        err = pr.stderr.read().decode("utf-8", "replace")
-        pr.wait()
-    if pr.returncode != 0:
-        raise RuntimeError("ffmpeg: " + err[-200:])
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
-def _placeholder(hu, duong_png, ly_do):
-    from PIL import Image, ImageDraw, ImageFont
-    im = Image.new("RGB", (W, H), (14, 14, 18))
-    dr = ImageDraw.Draw(im)
+def _luu_jpg(skia, img, jpg):
+    """T4-15: ảnh bìa ghi tệp tạm (tên riêng theo tiến trình) rồi os.replace — tắt máy giữa lúc ghi không để lại jpg dở được coi là xong"""
+    tmp = jpg + f".{os.getpid()}.tmp.jpg"
     try:
-        f1 = ImageFont.truetype("segoeuib.ttf", 40); f2 = ImageFont.truetype("segoeui.ttf", 24)
-    except Exception:
-        f1 = f2 = ImageFont.load_default()
-    dr.text((40, H * 0.4), hu["ten"], fill=(255, 210, 0), font=f1)
-    dr.text((40, H * 0.4 + 70), "chưa dựng được", fill=(220, 220, 230), font=f2)
-    dr.text((40, H * 0.4 + 110), (ly_do or "")[:60], fill=(140, 140, 150), font=f2)
-    im.save(duong_png)
+        img.save(tmp, skia.kJPEG)
+        os.replace(tmp, jpg)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _dung_lop(hu, ctx, mp4, jpg):
+    import skia
+    lops = _lop_xem(hu, ctx)
+    surf = _mat_ve(skia)
+    c = surf.getCanvas()
+    n = int(round(DAI * FPS)); bia = int(1.2 * FPS)
+
+    def khung():
+        for i in range(n):
+            t = i / FPS
+            _nen(c, skia)
+            for l, t0 in lops:
+                if not (l.t0 <= t < l.t1):
+                    continue
+                x0, y0 = l.hop()[:2]
+                c.drawImage(l.ve(t - l.t0, tra_skia=True), x0, y0)
+            img = surf.makeImageSnapshot()
+            if i == bia:
+                _luu_jpg(skia, img.resize(W, H), jpg)
+            yield img.tobytes()
+    _ghi_mp4(mp4, khung(), f"scale={W}:{H}:flags=bicubic")
+
+
+def _dung_chuyen_canh(hu, qd, mp4, jpg):
+    """chuyển cảnh dựng bằng đúng bộ lọc của engine: flash = ghep._flash_filters; zoom = cong_thuc._zoom_chuyen_canh → camera.bieu_thuc_crop.
+    Số (dai, len, z, ease) lấy từ quyết định kênh; thiếu → ThieuTruong."""
+    import skia
+    from dung import lop as L, camera as CAM
+    kieu = hu["xem"]["chuyen_canh"]
+    ctx_q = types.SimpleNamespace(quyet_dinh=qd if isinstance(qd, dict) else None)
+    t_cat = DAI / 2
+    if kieu == "flash":
+        from dung import ghep
+        dai, len_ = float(L.quyet(ctx_q, "chuyen_canh.flash_dai")), float(L.quyet(ctx_q, "chuyen_canh.flash_len"))
+        loc, _ = ghep._flash_filters({"chuyen_canh": [{"t": t_cat, "kieu": "flash", "dai": dai, "len": len_}]}, DAI)
+        vf = ",".join([f"scale={W}:{H}:flags=bicubic"] + loc)
+    else:
+        from ai import cong_thuc
+        dai, z = float(L.quyet(ctx_q, "chuyen_canh.zoom_dai")), float(L.quyet(ctx_q, "chuyen_canh.zoom_z"))
+        kfs = cong_thuc._zoom_chuyen_canh([], [{"t": t_cat, "kieu": "zoom", "dai": dai, "z": z}])
+        vf = CAM.bieu_thuc_crop(kfs, W, H, FPS, ease_mac_dinh=L.quyet(ctx_q, "camera.ease", None))
+    surf = _mat_ve(skia)
+    c = surf.getCanvas()
+    vien = skia.Paint(AntiAlias=True, Color=skia.Color(200, 200, 205), StrokeWidth=10, Style=skia.Paint.kStroke_Style)
+    n = int(round(DAI * FPS)); bia = int(t_cat * FPS)
+
+    def khung():
+        for i in range(n):
+            t = i / FPS
+            _nen(c, skia)
+            if t < t_cat:                               # cảnh 1 / cảnh 2 = hai hình học trung tính (tròn / vuông)
+                c.drawCircle(W_TK / 2, H_TK / 2, W_TK * 0.3, vien)
+            else:
+                c.drawRect(skia.Rect.MakeXYWH(W_TK * 0.2, H_TK / 2 - W_TK * 0.3, W_TK * 0.6, W_TK * 0.6), vien)
+            img = surf.makeImageSnapshot()
+            if i == bia:
+                _luu_jpg(skia, img.resize(W, H), jpg)
+            yield img.tobytes()
+    _ghi_mp4(mp4, khung(), vf)
+
+
+def _placeholder(duong_png):
+    """ảnh trung tính (không chữ, không font, không màu nhấn) — lý do nằm trong ghi_chu, giao diện kho hiện bằng chữ"""
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (W, H), NEN_XEM)
+    dr = ImageDraw.Draw(im)
+    dr.rectangle([W * 0.15, H * 0.35, W * 0.85, H * 0.65], outline=(90, 90, 96), width=3)
+    dr.line([W * 0.15, H * 0.35, W * 0.85, H * 0.65], fill=(90, 90, 96), width=3)
+    dr.line([W * 0.15, H * 0.65, W * 0.85, H * 0.35], fill=(90, 90, 96), width=3)
+    tmp = duong_png + ".tmp.png"
+    im.save(tmp)
+    os.replace(tmp, duong_png)
     return duong_png
 
 
-def _sinh_mot(hu, d, ep, ve_du_phong):
-    import skia
+def _ly_do(ex):
+    """câu lý do tiếng Việt cho người dùng + danh sách trường thiếu"""
+    duong = getattr(ex, "duong", None)
+    if duong:
+        goi_y = getattr(ex, "goi_y", "") or ""
+        return (f"Kênh chưa quyết `{duong}`" + (f" — {goi_y}" if goi_y else "") +
+                " — xem trước dựng theo quyết định kênh (quyet-dinh.json); AI ghi trường này khi dựng video của kênh."), [duong]
+    return f"Engine chưa dựng được: {type(ex).__name__}: {str(ex)[:200]}", []
+
+
+def _sinh_mot(hu, d, qd, ten_kenh):
     hid = hu["id"]
-    mp4 = os.path.join(d, hid + ".mp4"); js = os.path.join(d, hid + ".json"); jpg = os.path.join(d, hid + ".jpg")
-    spec = {k: v for k, v in hu.items() if k not in ("id", "ten", "mo_ta")}
-    spec["ghi_chu"] = f"{hu['ten']} — {hu['mo_ta']}"
-    chung.ghi_json(js, spec)
-    ra = {"id": hid, "ten": hu["ten"], "mo_ta": hu["mo_ta"], "json": os.path.basename(js), "video": "", "anh": "", "cach": ""}
-    if not ep and os.path.isfile(mp4) and os.path.getsize(mp4) > 0 and os.path.isfile(jpg):
-        cu = chung.doc_json(os.path.join(d, "danh-sach.json"), []) or []
-        c_cu = next((x for x in cu if x.get("id") == hid), None)
-        ra.update({"video": os.path.basename(mp4), "anh": os.path.basename(jpg), "cach": (c_cu or {}).get("cach") or "du_phong"})
-        return ra
-    info = skia.ImageInfo.Make(W, H, skia.kRGBA_8888_ColorType, skia.kPremul_AlphaType)
-    surf = skia.Surface.MakeRaster(info)
-    canvas = surf.getCanvas()
-    n = int(DAI * FPS)
-    poster_idx = int(1.2 * FPS)
-
-    def chay(cach):
-        ctx = {"ctx": {"W": W, "H": H, "fps": FPS, "font": None, "kho": None, "mat": None, "alpha": None}}
-        poster = {}
-
-        def khung():
-            for i in range(n):
-                t = i / FPS
-                canvas.clear(skia.Color(14, 14, 18))
-                if cach == "engine":
-                    ve_du_phong.nen(canvas, t)
-                    _engine(hu, canvas, t, ctx)
-                else:
-                    ve_du_phong.ve(hid, canvas, t)
-                img = surf.makeImageSnapshot()
-                if i == poster_idx:
-                    img.save(jpg, skia.kJPEG)
-                yield img.tobytes()
-        _ghi_mp4(mp4, khung())
-
-    loi = ""
-    for cach in ("engine", "du_phong"):
-        try:
-            chay(cach)
-            ra.update({"video": os.path.basename(mp4), "anh": os.path.basename(jpg), "cach": cach})
-            if loi:
-                ra["ghi_chu"] = "engine lỗi, dùng dự phòng: " + loi
-            return ra
-        except Exception as ex:
-            loi = f"{type(ex).__name__}: {str(ex)[:160]}"
-            ra["loi_" + cach] = loi
-    png = os.path.join(d, hid + ".png")
-    _placeholder(hu, png, loi)
-    ra.update({"anh": os.path.basename(png), "cach": "placeholder", "ghi_chu": "chưa dựng được: " + loi})
+    mp4, js, jpg, png = (os.path.join(d, hid + x) for x in (".mp4", ".json", ".jpg", ".png"))
+    chung.ghi_json(js, {"kha_nang": hu["ten"], "mo_ta": hu["mo_ta"], **hu["khung"], "tham_so": hu["tham_so"], "ghi_chu": GHI_CHU_SPEC})
+    ra = {"id": hid, "ten": hu["ten"], "mo_ta": hu["mo_ta"], "json": os.path.basename(js), "video": "", "anh": "", "cach": "",
+          "kenh": ten_kenh}
     try:
-        if os.path.isfile(mp4):
-            os.remove(mp4)
-    except Exception:
-        pass
-    return ra
+        if "chuyen_canh" in hu["xem"]:
+            _dung_chuyen_canh(hu, qd, mp4, jpg)
+        else:
+            _dung_lop(hu, tao_ctx(qd), mp4, jpg)
+        ra.update({"video": os.path.basename(mp4), "anh": os.path.basename(jpg), "cach": "engine",
+                   "ghi_chu": f"Dựng bằng engine theo quyết định kênh `{ten_kenh}`." if ten_kenh else "Dựng bằng engine."})
+        for p in (png,):
+            if os.path.isfile(p):
+                os.remove(p)
+        return ra
+    except Exception as ex:
+        cau, thieu = _ly_do(ex)
+        if not qd:
+            cau = "Chưa có quyết định kênh nào trên máy — " + cau
+        chung.log(None, f"(kho hiệu ứng {hid}: {cau})")
+        _placeholder(png)
+        for p in (mp4, jpg):
+            try:
+                if os.path.isfile(p):
+                    os.remove(p)
+            except OSError:
+                pass
+        ra.update({"anh": os.path.basename(png), "cach": "placeholder", "ghi_chu": cau, "thieu": thieu})
+        return ra
 
 
-def sinh(ep=False, tien_do=None):
-    """sinh/cập nhật toàn bộ hiệu ứng → danh sách; ep=True ép dựng lại"""
+def sinh(ep=False, tien_do=None, ho_so=None):
+    """dựng xem trước MỌI khả năng bằng engine theo quyết định kênh → danh sách (ghi danh-sach.json). ep giữ cho tương thích: luôn dựng lại
+    khi gọi (danh_sach() đã trả bản cũ nếu còn hạn). ho_so=None → kênh có quyết định sửa gần nhất."""
     d = _thu_muc()
     ds = danh_sach_mau()
-    ve = None
-    try:
-        ve = _Ve()
-    except Exception as ex:
-        ve = None
-        loi_ve = str(ex)
+    qd, ten, qd_p = quyet_dinh_xem(ho_so)
+    khoa = _khoa_phien(qd_p)
     ra = []
     for i, hu in enumerate(ds):
         if tien_do:
             tien_do(i, len(ds), hu["ten"])
-        if ve is None:
-            png = os.path.join(d, hu["id"] + ".png")
-            _placeholder(hu, png, loi_ve)
-            ra.append({"id": hu["id"], "ten": hu["ten"], "mo_ta": hu["mo_ta"], "anh": os.path.basename(png), "video": "", "json": "", "cach": "placeholder"})
+        ra.append(_sinh_mot(hu, d, qd, ten))
+    chung.ghi_json(os.path.join(d, "danh-sach.json"), {"khoa": khoa, "kenh": ten, "luc": time.strftime("%Y-%m-%d %H:%M:%S"), "muc": ra})
+    ids = {h["id"] for h in ds}
+    for p in glob.glob(os.path.join(d, "*")):                 # tệp của mẫu cũ (10 mẫu gu người bán) không còn trong danh mục → xoá
+        b = os.path.basename(p)
+        if b == "danh-sach.json":
             continue
-        ra.append(_sinh_mot(hu, d, ep, ve))
-    chung.ghi_json(os.path.join(d, "danh-sach.json"), ra)
+        if ".tmp." in b or b.endswith(".tmp"):
+            # T4-15: tệp tạm (<id>.mp4.<pid>.tmp.mp4) — có thể là của lượt sinh khác đang ghi (tiến trình khác) → chỉ dọn tệp mồ côi > 10 phút
+            # (trước: tên tạm không khớp id nên bị xoá ngay giữa lúc tiến trình khác đang ghi)
+            try:
+                if time.time() - os.path.getmtime(p) < 600:
+                    continue
+            except OSError:
+                continue
+        elif os.path.splitext(b)[0] in ids:
+            continue
+        try:
+            os.remove(p)
+        except OSError:
+            pass
     if tien_do:
         tien_do(len(ds), len(ds), "xong")
     return ra
 
 
 def danh_sach():
-    d = _thu_muc()
-    return chung.doc_json(os.path.join(d, "danh-sach.json"), []) or []
+    """danh sách đã dựng; danh mục cũ (bản 1.2.22: list trần), engine đổi hoặc quyết định kênh đổi → [] để api dựng lại ở nền"""
+    j = chung.doc_json(os.path.join(_thu_muc(), "danh-sach.json"), None)
+    if not isinstance(j, dict) or not isinstance(j.get("muc"), list):
+        return []
+    _, _, qd_p = quyet_dinh_xem()
+    if j.get("khoa") != _khoa_phien(qd_p):
+        return []
+    return j["muc"]
 
 
 def duong_file(hid, kieu="mp4"):
@@ -567,6 +499,7 @@ def duong_file(hid, kieu="mp4"):
 
 if __name__ == "__main__":
     t = time.time()
-    for h in sinh(ep="--ep" in sys.argv, tien_do=lambda i, n, ten: print(f"  {i}/{n} {ten}", flush=True)):
+    hs = sys.argv[sys.argv.index("--ho-so") + 1] if "--ho-so" in sys.argv else None
+    for h in sinh(tien_do=lambda i, n, ten: print(f"  {i}/{n} {ten}", flush=True), ho_so=hs):
         print(h["id"], h["cach"], h.get("video"), h.get("ghi_chu", ""))
     print("giây:", round(time.time() - t, 1))

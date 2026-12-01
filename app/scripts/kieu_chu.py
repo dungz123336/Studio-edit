@@ -2,8 +2,16 @@
 # © 2026 Studio dựng video. STUDIO-DUNG-VIDEO · BAN QUYEN.
 # Phần mềm có bản quyền. CẤM sao chép, sửa đổi, dịch ngược, phân phối lại dưới mọi hình thức.
 # Mọi hành vi dùng/chia sẻ trái phép đều bị truy vết theo mã bản quyền gắn trong bản giao.
-"""Thư viện KIỂU CHỮ gọi theo tên — dựng lại các preset chữ của bộ 'Edit Không Khó'
-(bóc từ draft CapCut: màu chữ, viền, quầng sáng, cách đặt lệch, hiệu ứng vào).
+"""Thư viện KIỂU CHỮ gọi theo tên — bộ kiểu chữ CapCut (bóc từ draft CapCut: màu chữ, viền, quầng sáng, cách đặt lệch,
+hiệu ứng vào) + các kiểu chỉnh tay.
+
+1.2.23 (D-05, quyết định của anh 14/11): GIỮ bộ kiểu chữ CapCut, nhưng nó KHÔNG BAO GIỜ là mặc định của máy — chỉ dùng khi khách
+tự chọn / ghim từ Kho. Màu, cỡ, viền, quầng trong từng kiểu là DỮ LIỆU CỦA KIỂU ĐÓ (khách đã chọn), không phải gu của Studio.
+Không còn font lùi "Be Vietnam Pro" (thiếu font của kiểu → bên gọi phải truyền font kênh/AI chọn), vị trí mặc định là tâm khung
+(trước 51 % chiều cao — vị trí của bộ mẫu).
+1.2.23 (D-04): `lop_v3(ma, chu)` / `python scripts/kieu_chu.py v3 <ma> ["Dòng 1|Dòng 2"]` → định nghĩa kiểu dưới dạng lớp `khoi`
+của lõi v3 (từng dòng: chữ, cỡ px, màu, viền, quầng = bong, lệch dx/dy, trễ; hoạt ảnh vào tương đương) để AI dựng ĐÚNG kiểu khách
+ghim — máy chỉ đổi dữ liệu kiểu sang trường v3, phần còn lại (vị trí, font, canh, thời gian) AI/kênh quyết.
 
 Dùng trong script dựng:
 
@@ -28,6 +36,7 @@ def mau_ass(hx):
     r, g, b = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
     return f"&H00{b:02X}{g:02X}{r:02X}&"
 
+# màu RIÊNG của các kiểu trong bộ (dữ liệu kiểu khách chọn — không dùng làm màu mặc định ở nơi nào khác)
 VANG   = mau_ass("#FFD200")   # vàng nhấn của bộ gốc
 CHANH  = mau_ass("#FCFF00")   # vàng chanh (chữ rỗng, viền)
 TRANG  = mau_ass("#FFFFFF")
@@ -63,7 +72,7 @@ HO_FONT = {
     "Barlow Condensed":["BarlowCondensed-Black.ttf", "BarlowCondensed-ExtraBold.ttf"],
     "Be Vietnam Pro":  ["BeVietnamPro-Black.ttf", "BeVietnamPro-Bold.ttf"],
 }
-MAC_DINH_FONT = "DTPhudu"        # font chính của bộ gốc; thiếu thì lùi về Be Vietnam Pro
+MAC_DINH_FONT = "DTPhudu"        # font của chính bộ kiểu (bộ mua) — có tệp mới dùng; KHÔNG lùi về font nào khác (D-05)
 
 def kho():
     try:
@@ -95,7 +104,8 @@ def co_font(ho):
     return any(os.path.exists(os.path.join(d, t)) for t in HO_FONT.get(ho, []))
 
 def font_chinh():
-    return MAC_DINH_FONT if co_font(MAC_DINH_FONT) else "Be Vietnam Pro"
+    """font của bộ kiểu nếu máy có tệp; không có → None (bên gọi truyền font kênh/AI chọn — máy không tự chọn font)"""
+    return MAC_DINH_FONT if co_font(MAC_DINH_FONT) else None
 
 # ───────── mảnh dựng chung ─────────
 def _tc(t):
@@ -245,12 +255,12 @@ def bang():
     d += [f"{k:16} {v['ten']:16} {v['dong']} dòng   ví dụ: {v['vd']}" for k, v in KIEU.items()]
     dl = du_lieu()
     if dl:
-        d.append(f"── kiểu lấy thẳng từ bộ 'Edit Không Khó' ({len(dl)} kiểu) ──")
+        d.append(f"── kiểu lấy thẳng từ bộ kiểu chữ CapCut ({len(dl)} kiểu) ──")
         for k, v in dl.items():
             d.append(f"{k:22} {v['dong']} dòng · {v['ten']:34} chữ mẫu: {v['goc'][:38]}")
     return "\n".join(d)
 
-# ───────── kiểu lấy thẳng từ bộ 'Edit Không Khó' (71 kiểu, sinh từ dự án gốc) ─────────
+# ───────── kiểu lấy thẳng từ bộ kiểu chữ CapCut (71 kiểu, sinh từ dự án gốc) ─────────
 import json as _json
 
 def _xep_lai(r):
@@ -281,34 +291,51 @@ NEON = {"neon-button", "glass-button", "thoi-gian", "thoi-gian-2", "thoi-gian-3"
         "loc-phat", "level", "rising", "focus", "focus-2"}
 
 _DU = [None]
+_RAI = [{}]             # D-04 đợt 2: các cụm rải rác bị du_lieu() bỏ khỏi danh sách nhưng Kho (server.kieu_chu) vẫn cho ghim
 CO_CHUAN = 0.082        # dòng chính chiếm bao nhiêu phần chiều cao khung sau khi chuẩn hoá
 
 def du_lieu(tat_ca=False):
-    """Nạp presets/kieu-chu-day-du.json (bóc từ dự án CapCut của bộ mua) và chuẩn hoá cỡ chữ.
+    """Nạp presets/kieu-chu-day-du.json (bóc từ dự án CapCut) và chuẩn hoá cỡ chữ.
 
     Bộ gốc đặt mỗi kiểu ở một góc khung mẫu với cỡ khác nhau; ở đây quy mọi kiểu về
     cùng một cỡ chuẩn, giữ nguyên tỉ lệ giữa các dòng, và bỏ các cụm nằm rải rác
     (thực chất là nhiều kiểu đứng cạnh nhau trong bộ mẫu).
     """
     if _DU[0] is None:
-        d = {}
+        d, rai = {}, {}
+        goc_tep = os.path.dirname(os.path.abspath(__file__))
+        # D-04 đợt 2: cùng thứ tự nguồn với Kho (server.kieu_chu): kho → tai-nguyen/presets đi kèm gói → scripts/
         for p in (os.path.join(kho(), "presets", "kieu-chu-day-du.json"),
-                  os.path.join(os.path.dirname(os.path.abspath(__file__)), "kieu-chu-day-du.json")):
+                  os.path.join(os.path.dirname(goc_tep), "tai-nguyen", "presets", "kieu-chu-day-du.json"),
+                  os.path.join(goc_tep, "kieu-chu-day-du.json")):
             if os.path.exists(p):
-                for r in _json.load(open(p, encoding="utf-8")):
+                with open(p, encoding="utf-8") as f_json:
+                    ds = _json.load(f_json)
+                for r in ds:
                     lop = r["lop"]
                     smax = max((l["co"] for l in lop), default=0.05) or 0.05
                     f = CO_CHUAN / smax
                     dong = {(round(l["dx"], 2), round(l["dy"], 2)) for l in lop if l["chu"]}
                     rong = (max(x for x, _ in dong) - min(x for x, _ in dong)) * f if dong else 0
-                    if rong > 0.42: continue          # cụm rải rác: bỏ, đã có kiểu con riêng
                     r = dict(r, lop=[dict(l, co=l["co"]*f, dx=l["dx"]*f, dy=l["dy"]*f) for l in lop])
                     _xep_lai(r)
-                    d[r["ma"]] = r
+                    # cụm rải rác (nhiều kiểu đứng cạnh nhau trong bộ mẫu): không vào danh sách / bảng / demo, nhưng khách vẫn ghim
+                    # được từ Kho → giữ riêng để lop_v3 / su_kien dựng đúng dữ liệu của chính cụm đó (đã xếp lại thành các dòng)
+                    (rai if rong > 0.42 else d)[r["ma"]] = r
                 break
-        _DU[0] = d
+        _DU[0], _RAI[0] = d, rai
     if tat_ca: return _DU[0]
     return {k: v for k, v in _DU[0].items() if v.get("loai") != "canh"}
+
+def _tra_kieu(ma):
+    """D-04 đợt 2: dữ liệu một kiểu của bộ CapCut — cả nhóm khối giao diện (`loai: canh`) lẫn cụm rải rác. Không có → None"""
+    return du_lieu(True).get(ma) or _RAI[0].get(ma)
+
+def ma_v3():
+    """D-04 đợt 2: MỌI mã mà `lop_v3` / `kieu_chu.py v3` dựng được (13 kiểu chỉnh tay + toàn bộ kieu-chu-day-du.json, kể cả nhóm
+    canh và cụm rải rác). Kho chỉ nên cho ghim mã trong danh sách này."""
+    du_lieu()
+    return list(KIEU) + [k for k in list(_DU[0]) + list(_RAI[0]) if k not in KIEU]
 
 def _hieu_ung(hu, x, y, co):
     """hiệu ứng vào -> (thẻ ASS thêm, chuỗi move thay cho pos nếu có)"""
@@ -343,11 +370,11 @@ def _hieu_ung(hu, x, y, co):
 
 def su_kien_du_lieu(ma, chu=None, t0=0.0, t1=2.0, W=1080, H=1920, x=None, y=None, co=1.0, mau=None, font=None, sang=None):
     """Dựng một kiểu lấy từ bộ gốc. chu=None thì giữ nguyên chữ mẫu."""
-    r = du_lieu().get(ma) or du_lieu(True).get(ma)     # kể cả nhóm khối giao diện
+    r = _tra_kieu(ma)                                   # kể cả nhóm khối giao diện + cụm rải rác (D-04 đợt 2)
     if r is None:
         raise KeyError(f"Chưa có kiểu '{ma}'")
     x = W // 2 if x is None else int(x)
-    y = int(H * 0.51) if y is None else int(y)
+    y = H // 2 if y is None else int(y)                  # 1.2.23: tâm khung (trước 51 % — vị trí của bộ mẫu)
     # gom lớp theo dòng (cùng chữ + cùng chỗ = các lớp chồng của một dòng)
     dong = []
     for l in r["lop"]:
@@ -412,18 +439,18 @@ def su_kien(kieu, chu, t0, t1, W=1080, H=1920, x=None, y=None, co=1.0, mau=None,
     """Trả về danh sách dòng Dialogue của ASS cho một khối chữ.
 
     kieu : tên trong KIEU          chu : "Dòng 1|Dòng 2"
-    x, y : tâm khối (mặc định giữa ngang, 51% chiều cao)
+    x, y : tâm khối (bỏ = tâm khung; vị trí thật do AI/kênh quyết)
     co   : hệ số cỡ chữ (1.0 = như bộ gốc ở khung 1080x1920)
     mau  : danh sách mã màu ghi đè, ví dụ ["#FFD200", "#FFFFFF"]
     """
     co = _co_vua_khung(chu, W, H, co)
     if kieu not in KIEU:
-        if kieu in du_lieu():
+        if _tra_kieu(kieu) is not None:                 # D-04 đợt 2: trước chỉ du_lieu() → 12 kiểu nhóm canh + 3 cụm rải rác KeyError
             return su_kien_du_lieu(kieu, chu, t0, t1, W, H, x, y, co, mau, font, sang)
         raise KeyError(f"Chưa có kiểu '{kieu}'. Có: {', '.join(list(KIEU) + list(du_lieu()))}")
     d = _tach(chu, KIEU[kieu]["dong"])
     x = W // 2 if x is None else int(x)
-    y = int(H * 0.51) if y is None else int(y)
+    y = H // 2 if y is None else int(y)
     m = [mau_ass(c) if str(c).startswith("#") else c for c in (mau or [])]
     L = []
     KIEU[kieu]["ham"](L, d, float(t0), float(t1), W, H, x, y, float(co), m, font)
@@ -432,6 +459,8 @@ def su_kien(kieu, chu, t0, t1, W=1080, H=1920, x=None, y=None, co=1.0, mau=None,
 def tao_ass(su_kien_list, W=1080, H=1920, font=None, ra=None):
     """Gói danh sách Dialogue thành file .ass dùng cho filter subtitles."""
     f = font or font_chinh()
+    if not f:
+        raise ValueError(f"chưa có font cho kiểu chữ: máy không có font của bộ kiểu ({MAC_DINH_FONT}) — truyền font=<họ font kênh/AI chọn>")
     ra = ra or os.path.join(tempfile.gettempdir(), f"kieuchu_{os.getpid()}_{len(su_kien_list)}.ass")
     hd = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {W}\nPlayResY: {H}\nWrapStyle: 2\n"
           "ScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
@@ -480,6 +509,158 @@ def ve_png(kieu, chu, W=1080, H=1920, x=None, y=None, co=1.0, mau=None, font=Non
     png_np(ra, out)
     return ra
 
+# ───────── 1.2.23 (D-04): kiểu → lớp `khoi` của lõi v3 ─────────
+import re as _re
+
+_DONG_ASS = _re.compile(r"^Dialogue: (\d+),([^,]+),([^,]+),([^,]*),,0,0,0,,\{(.*?)\}(.*)$")
+
+
+def _giay(tc):
+    h, m, s = tc.split(":")
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def _hex_ass(c):
+    """&HAABBGGRR& / &HBBGGRR& → #RRGGBB"""
+    h = c.strip("&").upper().lstrip("H")[-6:].rjust(6, "0")
+    return f"#{h[4:6]}{h[2:4]}{h[0:2]}"
+
+
+def _bo_bien_doi(tags):
+    """tách \\t(...) (cân ngoặc) khỏi chuỗi thẻ → (thẻ tĩnh, [nội dung từng \\t])"""
+    tinh, bd, i = [], [], 0
+    while i < len(tags):
+        if tags.startswith("\\t(", i):
+            j, sau = i + 3, 1
+            while j < len(tags) and sau:
+                sau += {"(": 1, ")": -1}.get(tags[j], 0); j += 1
+            bd.append(tags[i + 3:j - 1]); i = j
+        else:
+            tinh.append(tags[i]); i += 1
+    return "".join(tinh), bd
+
+
+def _so(m, kieu=float):
+    return kieu(m.group(1)) if m else None
+
+
+def _doc_luot(dong):
+    """một dòng Dialogue → dict thông số một lượt vẽ"""
+    m = _DONG_ASS.match(dong)
+    if not m:
+        return None
+    lop, a, b, tags, chu = int(m.group(1)), _giay(m.group(2)), _giay(m.group(3)), m.group(5), m.group(6)
+    tinh, bd = _bo_bien_doi(tags)
+    l = {"lop": lop, "a": a, "b": b, "chu": chu, "bien_doi": bd}
+    mv = _re.search(r"\\move\((-?\d+),(-?\d+),(-?\d+),(-?\d+)(?:,(\d+),(\d+))?\)", tinh)
+    ps = _re.search(r"\\pos\((-?\d+),(-?\d+)\)", tinh)
+    if mv:
+        l["x"], l["y"] = int(mv.group(3)), int(mv.group(4))
+        l["truot"] = {"dx": int(mv.group(1)) - l["x"], "dy": int(mv.group(2)) - l["y"],
+                      "dai": (int(mv.group(6)) - int(mv.group(5))) / 1000 if mv.group(6) else None}
+    elif ps:
+        l["x"], l["y"] = int(ps.group(1)), int(ps.group(2))
+    l["fs"] = _so(_re.search(r"\\fs(\d+(?:\.\d+)?)", tinh))
+    l["fsp"] = _so(_re.search(r"\\fsp(-?\d+(?:\.\d+)?)", tinh))
+    l["bord"] = _so(_re.search(r"\\bord(\d+(?:\.\d+)?)", tinh))
+    l["blur"] = _so(_re.search(r"\\blur(\d+(?:\.\d+)?)", tinh))
+    c1 = _re.search(r"\\1c(&H[0-9A-Fa-f]{6,8}&)", tinh)
+    c3 = _re.search(r"\\3c(&H[0-9A-Fa-f]{6,8}&)", tinh)
+    l["mau"] = _hex_ass(c1.group(1)) if c1 else None
+    l["mau_vien"] = _hex_ass(c3.group(1)) if c3 else None
+    l["ruot_trong"] = "\\1a&HFF&" in tinh
+    al = _re.search(r"\\alpha&H([0-9A-Fa-f]{2})&", tinh)
+    l["do_duc"] = round(1 - int(al.group(1), 16) / 255, 3) if al else 1.0
+    fad = _re.search(r"\\fad\((\d+),(\d+)\)", tinh)
+    l["hien_dan"] = int(fad.group(1)) / 1000 if fad else None
+    l["co_dan"] = _so(_re.search(r"\\fsc[xy](\d+(?:\.\d+)?)", tinh))
+    l["cat"] = bool(_re.search(r"\\clip\(", tinh)) or any("\\clip(" in t for t in bd)
+    fn = _re.search(r"\\fn([^\\}]+)", tinh)
+    l["font"] = fn.group(1).strip() if fn else None
+    return l
+
+
+def _anim_vao(luot):
+    """hoạt ảnh vào của kiểu (đọc từ thẻ ASS) → (gợi ý v3 {"kieu","dai"} | None, mô tả gốc)"""
+    bd = [t for l in luot for t in l["bien_doi"]]
+    ms = [int(x) for t in bd for x in _re.findall(r"^\s*\d+\s*,\s*(\d+)\s*,", t)]
+    dai_bd = round(max(ms) / 1000, 3) if ms else None
+    tr = next((l["truot"] for l in luot if l.get("truot")), None)
+    if tr:
+        return {"kieu": "slide", "dai": tr["dai"]}, f"trượt vào từ lệch ({tr['dx']}, {tr['dy']}) px trong {tr['dai']} s"
+    co = next((l["co_dan"] for l in luot if l.get("co_dan") is not None), None)
+    if co is not None and bd:
+        return {"kieu": "pop", "dai": dai_bd}, f"phóng/thu từ {co:.0f}% về 100% trong {dai_bd} s"
+    if any("\\blur0" in t for t in bd):
+        return {"kieu": "blur", "dai": dai_bd}, f"nhoè → nét trong {dai_bd} s"
+    hd = next((l["hien_dan"] for l in luot if l.get("hien_dan")), None)
+    if hd:
+        return {"kieu": "fade", "dai": hd}, f"hiện dần trong {hd} s"
+    if bd:
+        return None, "biến đổi riêng của kiểu (quét/sáng) — không có kiểu v3 tương đương, AI chọn"
+    return None, "không có hoạt ảnh vào"
+
+
+def lop_v3(ma, chu=None, W=1080, H=1920):
+    """định nghĩa kiểu `ma` dưới dạng lớp `khoi` của lõi v3 (dữ liệu của CHÍNH kiểu khách ghim, không thêm gì của máy):
+    noi_dung.dong[i] = {text, dx, dy (px so với tâm khối, ở khung W×H), tre (giây), kieu_dang {co px, mau, gian, vien[{w,mau}], bong[{x,y,mo,mau}]}}
+    + anim vào tương đương (kieu/dai) + `ai_quyet` = các trường AI/kênh phải tự điền (vị trí, font, canh, t0/t1…).
+    Kiểu không có → KeyError (kèm danh sách)."""
+    if ma not in KIEU and _tra_kieu(ma) is None:
+        raise KeyError(f"Chưa có kiểu '{ma}'. Có: {', '.join(ma_v3())}")
+    vd = chu if chu else (KIEU[ma]["vd"] if ma in KIEU else None)
+    ev = su_kien(ma, vd, 0.0, 3.0, W, H, x=W // 2, y=H // 2)
+    luot = [l for l in (_doc_luot(d) for d in ev) if l and l.get("x") is not None]
+    if not luot:
+        raise ValueError(f"kiểu '{ma}' không sinh lượt vẽ nào")
+    t_dau = min(l["a"] for l in luot)
+    nhom = {}
+    for l in luot:
+        nhom.setdefault((l["chu"], l["x"], l["y"]), []).append(l)
+    dong, ghi_chu = [], []
+    for (text, x, y), ls in sorted(nhom.items(), key=lambda kv: (kv[0][2], kv[0][1])):
+        b_max, a_min = max(q["b"] for q in ls), min(q["a"] for q in ls)
+        chinh = [l for l in ls if abs(l["b"] - b_max) < 1e-3 and l["a"] - a_min < 0.2]
+        nhay = [l for l in ls if l not in chinh]
+        to = sorted((l for l in chinh if not l["ruot_trong"] and l["mau"]), key=lambda l: l["lop"])
+        ruot = to[-1] if to else None
+        vien = [{"w": l["bord"], "mau": l["mau_vien"]} for l in sorted(to, key=lambda l: -(l["bord"] or 0)) if l["bord"] and l["mau_vien"]]
+        rong = [l for l in chinh if l["ruot_trong"] and not l["blur"] and l["bord"]]
+        for l in rong:
+            vien.insert(0, {"w": l["bord"], "mau": l["mau_vien"]})
+        bong = [{"x": 0, "y": 0, "mo": l["blur"], "mau": l["mau_vien"], "do_duc": l["do_duc"]}
+                for l in chinh if l["ruot_trong"] and l["blur"] and l["mau_vien"]]
+        goc_l = ruot or (rong or ls)[0]
+        fs = goc_l["fs"]
+        kd = {"co": fs, "mau": ruot["mau"] if ruot else None, "vien": vien, "bong": bong}
+        if goc_l.get("fsp") and fs:
+            kd["gian"] = round(goc_l["fsp"] / fs, 3)
+        d = {"text": text, "dx": x - W // 2, "dy": y - H // 2, "tre": round(a_min - t_dau, 3), "kieu_dang": kd}
+        g, mo_ta = _anim_vao(chinh)
+        d["anim_goc"] = mo_ta
+        if g:
+            d["anim"] = {"vao": g}
+        if not ruot:
+            d["ghi_chu"] = "chữ RỖNG (kiểu gốc không tô ruột, chỉ viền) — v3 cần `mau`: AI chọn màu ruột hoặc độ đục ruột theo kênh"
+        if nhay:
+            d["nhap_nhay"] = [[round(l["a"] - t_dau, 3), round(l["b"] - t_dau, 3)] for l in nhay]
+            ghi_chu.append(f"dòng «{text}»: kiểu gốc nhấp nháy/chớp ở các khoảng `nhap_nhay` (giây từ lúc vào) — v3 dựng bằng anim.keyframes nếu cần")
+        if any(l["cat"] for l in ls):
+            ghi_chu.append(f"dòng «{text}»: kiểu gốc có vệt sáng quét (\\clip động) — không có trường v3 tương đương, AI chọn cách thể hiện")
+        dong.append(d)
+    r = KIEU.get(ma) or _tra_kieu(ma) or {}
+    if ma in _RAI[0]:
+        ghi_chu.append("kiểu gốc là CỤM nhiều khối đứng rải rác trong bộ mẫu — các dòng đã xếp lại thành một khối; AI có thể dựng cả "
+                       "cụm hoặc chỉ các dòng hợp nội dung (giữ đúng kieu_dang của dòng đó)")
+    return {"kieu": "khoi", "nguon_kieu": ma, "ten_kieu": r.get("ten"), "goc": r.get("goc"), "khung_do": [W, H],
+            "noi_dung": {"dong": dong},
+            "ai_quyet": ["t0", "t1", "vi_tri (anchor/so_voi/x/y)", "kieu_dang.can", "kieu_dang.cach_dong", "kieu_dang.rong_max",
+                         "font từng dòng (kiểu gốc dùng font của bộ mua nếu máy có; không có thì AI/kênh chọn font đủ dấu)",
+                         "anim.vao.ease / anim.ra"],
+            "ghi_chu": ghi_chu + ["co/dx/dy/vien.w/bong.mo là px ở khung khung_do — khung khác thì nhân theo tỉ lệ cạnh ngắn",
+                                  "dữ liệu là của kiểu khách đã ghim; máy không thêm màu/cỡ/nhịp nào"]}
+
+
 # ───────── video thử + bảng tra ─────────
 def danh_sach_kieu(bo="tatca"):
     if bo == "tay": return [(k, v["ten"], v["goc"], v["vd"]) for k, v in KIEU.items()]
@@ -488,8 +669,8 @@ def danh_sach_kieu(bo="tatca"):
     if bo == "bo": return dl
     return [(k, v["ten"], v["goc"], v["vd"]) for k, v in KIEU.items()] + dl
 
-def demo(dang="doc", ra=None, bo="tatca", D=1.9):
-    """Dựng video thử: mỗi kiểu một nhịp, kèm tên để gọi lại."""
+def demo(dang="doc", ra=None, bo="tatca", D=1.9, font=None):
+    """Dựng video thử: mỗi kiểu một nhịp, kèm tên để gọi lại. font: họ font (bỏ = font của bộ kiểu nếu máy có; không có → báo lỗi)."""
     W, H = (1080, 1920) if str(dang).startswith("d") else (1920, 1080)
     ds = danh_sach_kieu(bo)
     ten_ra = f"kieu-chu-{'doc' if W < H else 'ngang'}{'' if bo == 'tatca' else '-' + bo}.mp4"
@@ -504,7 +685,7 @@ def demo(dang="doc", ra=None, bo="tatca", D=1.9):
         _ev(ev, a, b, "Lab", f"{i+1:02d} · {k}", "\\fad(80,80)")
         _ev(ev, a, b, "Ghi", f"{ten}  ·  bộ gốc\\: {goc[:46]}", "\\fad(80,80)")
     T = len(ds) * D
-    p = tao_ass(ev, W, H)
+    p = tao_ass(ev, W, H, font)
     tam = tempfile.mkdtemp(prefix="kieuchu_")
     hinh = f"{tam}/hinh.mp4"
     subprocess.run(["ffmpeg", "-v", "warning", "-stats", "-y", "-f", "lavfi",
@@ -571,8 +752,22 @@ def bang_anh(dang="doc", bo="tatca", moi_bang=12, D=1.9):
     return ras
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "demo":
-        demo(*(sys.argv[2:] or ["doc"]))
+    if len(sys.argv) > 1 and sys.argv[1] == "v3":
+        # python kieu_chu.py v3 <ma> ["Dòng 1|Dòng 2"] [--khung 1080x1920] → JSON lớp khoi v3 (AI dựng đúng kiểu khách ghim)
+        ts = [x for x in sys.argv[2:] if not x.startswith("--")]
+        kh = next((sys.argv[i + 1] for i, x in enumerate(sys.argv) if x == "--khung" and i + 1 < len(sys.argv)), "1080x1920")
+        ts = [x for x in ts if x != kh]
+        if not ts:
+            sys.exit('cần tên kiểu: python kieu_chu.py v3 <ma> ["Dòng 1|Dòng 2"] [--khung RxC]')
+        try:
+            w_, h_ = (int(v) for v in kh.lower().split("x"))
+            print(_json.dumps(lop_v3(ts[0], ts[1] if len(ts) > 1 else None, w_, h_), ensure_ascii=False, indent=1))
+        except (KeyError, ValueError) as e:
+            sys.exit(f"Lỗi: {e}")
+    elif len(sys.argv) > 1 and sys.argv[1] == "demo":
+        fn = next((sys.argv[i + 1] for i, x in enumerate(sys.argv) if x == "--font" and i + 1 < len(sys.argv)), None)
+        ts = [x for x in sys.argv[2:] if not x.startswith("--") and x != fn]
+        demo(*(ts[:2] or ["doc"]), font=fn)
     else:
-        print("Font đang dùng:", font_chinh(), "· thư mục font:", thu_muc_font())
+        print("Font của bộ kiểu:", font_chinh() or f"(máy không có {MAC_DINH_FONT} — dựng kiểu phải truyền font)", "· thư mục font:", thu_muc_font())
         print(bang())

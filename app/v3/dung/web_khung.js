@@ -1,6 +1,6 @@
 /* Studio — bộ điều khiển trang của lớp web (máy chèn ĐẦU <head>, chạy trước mã của trang).
    Đồng hồ ảo: thời gian chỉ trôi khi máy gọi __studio.dat(t, dur) → kết quả tất định, khung nào cũng vẽ lại được.
-   - performance.now / Date.now / requestAnimationFrame / setTimeout / setInterval chạy theo đồng hồ ảo
+   - performance.now / Date.now / new Date() / Date() / requestAnimationFrame / setTimeout / setInterval chạy theo đồng hồ ảo
    - Math.random có hạt giống cố định
    - Mọi Animation (CSS animation/transition, Element.animate) bị dừng và tua theo t: currentTime = (t − lúc sinh)
      · có sẵn khi tải trang → sinh lúc 0 · tạo trong veTai(t) → sinh lúc t · ganTimeline(anim, batDau) → sinh lúc batDau
@@ -23,7 +23,19 @@
 
   // ---- đồng hồ ảo
   try { Object.defineProperty(performance, 'now', { value: function () { return T * 1000; }, configurable: true }); } catch (e) {}
-  Date.now = function () { return GOC_DATE + T * 1000; };
+  // 1.2.23 (I-19): bọc cả constructor Date — new Date() / Date() không đối số trả giờ ẢO (trước chỉ Date.now, new Date() ra giờ thật
+  // → khoá DOM đổi mỗi khung, dựng lại ra khác). Có đối số thì như Date gốc; prototype giữ nguyên (instanceof Date, phương thức, class extends Date).
+  var DateGoc = Date;
+  var DateAo = function Date(y, mo, d, h, mi, s, ms) {
+    if (!new.target) return new DateGoc(GOC_DATE + T * 1000).toString();
+    return arguments.length === 0 ? Reflect.construct(DateGoc, [GOC_DATE + T * 1000], new.target)
+      : Reflect.construct(DateGoc, Array.prototype.slice.call(arguments), new.target);
+  };
+  DateAo.prototype = DateGoc.prototype;
+  DateAo.parse = DateGoc.parse; DateAo.UTC = DateGoc.UTC;
+  DateAo.now = function () { return GOC_DATE + T * 1000; };
+  try { Object.defineProperty(DateGoc.prototype, 'constructor', { value: DateAo, writable: true, configurable: true }); } catch (e) {}
+  window.Date = DateAo;
   var hat = 0x9E3779B9 | 0;
   Math.random = function () {
     hat = (hat + 0x6D2B79F5) | 0;
@@ -140,6 +152,9 @@
       var cho = [document.fonts ? document.fonts.ready : Promise.resolve()];
       (window.__STUDIO_FONT || []).forEach(function (f) { try { cho.push(document.fonts.load('400 32px "' + f + '"', 'ẤệởữđƯơ')); } catch (e) {} });
       if (window.sanSang && typeof window.sanSang.then === 'function') cho.push(window.sanSang);
+      if (window.S3D && typeof window.S3D.cho === 'function') {        // 1.2.23 (I-20): chữ 3D tạo trước khi font tải → đợi S3D vẽ lại bằng font Studio
+        try { cho.push(window.S3D.cho()); } catch (e) { ghiLoi(e, 'sanSang S3D'); }
+      }
       var anh = Array.prototype.slice.call(document.images || []).filter(function (im) { return !im.complete; })
         .map(function (im) { return new Promise(function (r) { im.addEventListener('load', r); im.addEventListener('error', r); }); });
       return Promise.all(cho.concat(anh)).then(function () { return document.fonts ? document.fonts.ready : null; })

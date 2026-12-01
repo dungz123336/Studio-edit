@@ -1,0 +1,97 @@
+<!--
+  © 2026 Studio dựng video. STUDIO-DUNG-VIDEO · BAN QUYEN.
+  Phần mềm có bản quyền. CẤM sao chép, sửa đổi, dịch ngược, phân phối lại dưới mọi hình thức.
+-->
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GENoS Studio · Diễn hoạ 3D</title>
+<style>
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 400; font-display: swap; src: local("Be Vietnam Pro"), local("BeVietnamPro-Regular"), url("/phong-chu/BeVietnamPro-Regular.ttf") format("truetype"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 500; font-display: swap; src: local("Be Vietnam Pro Medium"), local("BeVietnamPro-Medium"), url("/phong-chu/BeVietnamPro-Medium.ttf") format("truetype"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 600; font-display: swap; src: local("Be Vietnam Pro SemiBold"), local("BeVietnamPro-SemiBold"), url("/phong-chu/BeVietnamPro-SemiBold.ttf") format("truetype"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 700 900; font-display: swap; src: local("Be Vietnam Pro Bold"), local("BeVietnamPro-Bold"), url("/phong-chu/BeVietnamPro-Bold.ttf") format("truetype"); }
+</style>
+<link rel="stylesheet" href="dien-hoa.css">
+<script>try{document.documentElement.dataset.gd=localStorage.getItem("genos_gd")||"dem"}catch(e){}</script>
+</head>
+<body data-gd="dem">
+<canvas id="hat"></canvas>
+<div class="san"><div class="the-gioi" id="theGioi">
+  <div class="san-nha"></div>
+
+  <div class="o kho" id="kho">
+    <div class="o-dau"><i></i><b>Tư liệu</b><span id="soTL">0 / 6</span></div>
+    <div class="luoi-kho" id="luoiKho"></div>
+    <div class="o-dau" style="border-top:1px solid var(--vach)"><i></i><b id="loiTen">Lời thoại</b><span id="loiNguon">whisper</span></div>
+    <div class="loi" id="loi"></div>
+  </div>
+
+  <div class="o man" id="man">
+    <div class="o-dau"><i></i><b>Xem trước</b>&nbsp;<span id="khoKhung" style="margin-left:0;color:var(--mo)">1080×1920 · 30 fps</span><span id="maGio">00:00:00:00</span></div>
+    <div class="man-than">
+      <div class="cot"><div>ZOOM<b id="soZ">1.00×</b></div><div>ĐOẠN CẮT<b id="soCat">0</b></div><div>LỚP<b id="soLop">1</b></div><div>LUFS<b id="soLufs">−23.4</b></div></div>
+      <div class="khung" id="khung">
+        <div class="khong-video" id="khongVideo"><img src="/genos-logo.png" alt=""><p id="khongVideoChu" hidden></p></div>
+        <video class="da-mau" id="vd" muted loop playsinline></video><i class="goc-phu"></i><video class="broll" id="vb" muted loop playsinline></video>
+        <i class="vach-mau"></i><div class="luoi"></div><div class="quet"></div>
+        <div class="hop"><i></i><i></i><i></i><i></i></div>
+        <div class="chu-nhan"><span id="chuGo"></span><i class="tro-go"></i></div>
+        <div class="phu-de" id="phuDe"></div><em class="nhan-zoom">ZOOM ×1.30</em>
+      </div>
+      <div class="cot"><div class="do-am" id="doAm"><i></i><i></i></div><div>GPU<b id="soGpu">0%</b></div><div>FPS<b id="soFps">0</b></div></div>
+    </div>
+  </div>
+
+  <div class="o mau" id="mau">
+    <div class="o-dau"><i></i><b>Màu</b><span>Rec.709</span></div>
+    <div class="banh-ds"><div class="banh" id="b0"><u></u><s></s>Tối</div><div class="banh" id="b1"><u></u><s></s>Trung</div><div class="banh" id="b2"><u></u><s></s>Sáng</div></div>
+    <div class="truot"><div>Độ tươi<u id="t0"></u><b id="tv0">0</b></div><div>Tương phản<u id="t1"></u><b id="tv1">0</b></div><div>Ấm da<u id="t2"></u><b id="tv2">0</b></div></div>
+    <div class="o-dau" style="border-top:1px solid var(--vach)"><i></i><b>Phổ sáng RGB</b><span>scope</span></div>
+    <canvas id="pho" width="302" height="92"></canvas>
+  </div>
+
+  <div class="o dtg" id="dtg">
+    <div class="o-dau"><i></i><b>Dòng thời gian</b>&nbsp;<span id="tgTen" style="margin-left:8px;color:var(--mo)">video</span><em class="tq" id="tq"><u></u><u></u><u></u><u></u><u></u><u></u><u></u><u></u></em><span id="tgDoan" style="margin-left:10px">ĐOẠN 1 / 8</span><span id="tgDai">00:00</span></div>
+    <div class="thuoc"><span>00:00</span><span>00:30</span><span>01:00</span><span>01:30</span><span>02:00</span><span>02:30</span><span>03:00</span><i class="xuat-thanh"></i></div>
+    <div class="ranh-ds">
+      <div class="ranh"><b>V2</b><div class="r" id="rV2"></div></div>
+      <div class="ranh"><b>T1</b><div class="r" id="rT" style="--cao:24px"></div></div>
+      <div class="ranh"><b>V1</b><div class="r chuoi" id="rV1" style="--cao:46px"></div></div>
+      <div class="ranh"><b>A1</b><div class="r chuoi" id="rA1" style="--cao:38px"></div></div>
+      <div class="ranh"><b>A2</b><div class="r" id="rA2" style="--cao:28px"></div></div>
+      <i class="dau-phat"></i>
+    </div>
+  </div>
+</div></div>
+
+<div class="tro" id="tro"><svg viewBox="0 0 24 24"><path d="M4 2l15 9-7 2-2 7z" stroke="#04140D" stroke-width="1.2" stroke-linejoin="round"/></svg><span>AI</span></div>
+<div class="tro" id="tro1" style="--mt:#B58CFF"><svg viewBox="0 0 24 24"><path d="M4 2l15 9-7 2-2 7z" stroke="#04140D" stroke-width="1.2" stroke-linejoin="round"/></svg><span>AI</span></div>
+<div class="tro" id="tro2" style="--mt:#FFB21E"><svg viewBox="0 0 24 24"><path d="M4 2l15 9-7 2-2 7z" stroke="#04140D" stroke-width="1.2" stroke-linejoin="round"/></svg><span>AI</span></div>
+<div class="tro" id="tro3" style="--mt:#38A8FF"><svg viewBox="0 0 24 24"><path d="M4 2l15 9-7 2-2 7z" stroke="#04140D" stroke-width="1.2" stroke-linejoin="round"/></svg><span>AI</span></div>
+
+<div class="ma" id="ma"><img alt=""></div>
+
+<div class="hud thuong-hieu"><span><img src="/genos-logo.png" alt=""></span><div><b>GENoS Studio</b><small id="phuDeHieu">AI đang dựng video</small></div></div>
+<div class="hud pha" id="pha"><span>1 · Đọc</span><span>2 · Tư duy</span><span>3 · Dựng</span></div>
+<div class="hud vong"><svg viewBox="0 0 110 110"><circle class="nen" cx="55" cy="55" r="50"/><circle class="chay" id="chay" cx="55" cy="55" r="50"/></svg><b id="pt">0%</b></div>
+<div class="hud may-so"><span id="msMa">x264 · 1080p</span> · <b id="msBit">0.0</b> Mb/s<br>khung <b id="msKhung">0</b> / <span id="msTong">0</span><span id="msThatDong" hidden><br>thời gian máy thật <b id="msThat">—</b></span></div>
+<div class="hud tieu"><p id="tieuTen">Bản trình diễn</p><h1 id="viec"></h1></div>
+<div class="hud nhat" id="nhat"></div>
+<div class="hud xong" id="xong"><div><h2 id="xongTieu">Đã dựng xong</h2><p id="xongSo"></p></div></div>
+<button class="nhan-that" id="nhanThat" type="button" title="Phát lại từ đầu, tua nhanh">▶ Phát lại</button>
+<div class="tua" id="tua" hidden>⏩ TUA ×3,2</div>
+<div class="chieu" id="chieu" hidden><div class="chieu-trong"><h2>Video đã dựng xong</h2><video id="vChieu" controls playsinline></video><p id="chieuSo"></p><div class="hang"><button class="chinh" id="chieuLai" type="button">▶ Phát lại lần nữa</button><button id="chieuDong" type="button">Đóng</button></div></div></div>
+
+<div class="dk" id="dk">
+  <button id="nutPhat">Tạm dừng</button><button id="nutLai">Phát lại</button><i></i>
+  <button data-td="0.5">Chậm</button><button data-td="1" class="on">Vừa</button><button data-td="1.7">Nhanh</button><i></i>
+  <button data-gd="dem" class="on">Đêm xanh</button><button data-gd="la">Xanh lá</button><button data-gd="sang">Nền sáng</button><i></i>
+  <button id="nutSach">Chỉ cảnh 3D</button><button id="nutToan">Toàn màn hình</button><button id="nutThoat" class="thoat">Thoát (Esc)</button><small>H ẩn thanh · rê chuột xoay cảnh</small>
+</div>
+
+<script src="dien-hoa.js"></script>
+</body>
+</html>

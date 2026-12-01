@@ -6,13 +6,14 @@
 
     python3 nen_tang.py        # in: hệ điều hành, bộ mã hoá, bộ nhận dạng giọng, bộ tách người đang dùng
 
-| Việc            | Mac (Apple Silicon)            | Windows / Linux                                  |
+| Việc            | Mac (Apple Silicon / Intel)    | Windows                                          |
 |-----------------|--------------------------------|--------------------------------------------------|
-| Nhận dạng giọng | mlx-whisper                    | faster-whisper (GPU NVIDIA nếu có, không thì CPU) |
-| Giải mã nhanh   | -hwaccel videotoolbox          | thử cuda/dxva2/d3d11va/qsv, chọn cách nhanh nhất |
 | Mã hoá nhanh    | h264_videotoolbox              | h264_nvenc → h264_qsv → h264_amf → libx264       |
-| Tách người      | Apple Vision (tach_nguoi.swift)| MediaPipe Selfie Segmentation                    |
+| Nhận giọng      | faster-whisper CPU (lõi 1.3)   | faster-whisper CPU, CUDA khi đủ cuBLAS 12 (F-17) |
 | Kho mặc định    | ~/Movies/VideoKit-Free         | ~/Videos/VideoKit-Free                           |
+1.2.23 (D-08, D-09): gỡ giai_ma / hdr_sdr (tonemap hable) / nhan_dang / tach_nguoi — không còn đường chạy thật; chuyển màu HDR và
+tách người là việc của lõi 1.3 (v3/chung.loc_mau_vao, v3/doc/alpha.py). whisper_thiet_bi không nạp mô hình lên GPU nữa;
+đợt 2: báo thiết bị THẬT theo chính v3/doc/loi._thiet_bi (tiến trình con có hạn).
 """
 import functools, os, platform, shutil, subprocess, sys, tempfile
 
@@ -202,229 +203,96 @@ def _qua_gio(loi):
     return bool(_re.search(r"timeout|timed out|quá lâu|quá giờ|bị dừng|TimeoutExpired", str(loi or ""), _re.I))
 
 
-@functools.lru_cache(maxsize=256)
-def hdr_sdr(nguon):
-    """1.2.13: video HDR (iPhone 12+ quay HLG/Dolby Vision, máy ảnh PQ) → đổi về SDR BT.709 trước khi dựng.
-    Không đổi thì ra xám nhạt, mất màu — tức là SAI màu gốc người xem thấy trên điện thoại. → chuỗi filter (kết thúc bằng ',') hoặc ''."""
-    try:
-        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_transfer",
-                            "-of", "csv=p=0", nguon], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=30, creationflags=_AN)
-        trc = (r.stdout or "").strip().lower()
-    except Exception:
-        return ""
-    if trc not in ("arib-std-b67", "smpte2084"):
-        return ""
-    if not _co_filter("zscale"):
-        return ""
-    return "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,"
-
-
-@functools.lru_cache(maxsize=8)
-def _co_filter(ten):
-    try:
-        r = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=30, creationflags=_AN)
-        return f" {ten} " in r.stdout
-    except Exception:
-        return False
-
-
-def giai_ma(nguon=None):
-    """tham số tăng tốc giải mã đặt TRƯỚC -i. Có `nguon` → dùng cách đã THỬ nhanh nhất cho loại file đó (codec/độ sâu màu/khổ);
-    không có → '-hwaccel auto' như cũ (ffmpeg tự lùi CPU)."""
-    if HE == "mac":
-        return ["-hwaccel", "videotoolbox"]
-    if not nguon or os.environ.get("STUDIO_CPU_ONLY"):
-        return [] if nguon else ["-hwaccel", "auto"]
-    try:
-        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,pix_fmt,width,height",
-                            "-of", "json", nguon], capture_output=True, text=True, timeout=30, creationflags=_AN)
-        st = (_json.loads(r.stdout).get("streams") or [{}])[0]
-        codec, pix, w, h = st.get("codec_name", ""), st.get("pix_fmt", ""), st.get("width", 0), st.get("height", 0)
-    except Exception:
-        return []
-    loai = f"{codec}|{pix}|{'4k' if max(int(w or 0), int(h or 0)) > 2200 else 'hd'}"
-    khoa = f"{_ffver()}|{nvidia().get('driver', '')}"
-    c = (_pc_doc().get("giai_ma") or {}).get(loai) or {}
-    if c.get("khoa") == khoa and _time.time() < c.get("het_han", 9e12):
-        return list(c.get("tham_so") or [])
-    ket, tot, thu = [], None, {}
-    for hw in (None, "cuda", "dxva2", "d3d11va", "qsv"):
-        a = ["-hwaccel", hw] if hw else []
-        ok, s, loi = _ffthu([*a, "-t", "6", "-i", nguon, "-an", "-f", "null", "-"], 60)
-        thu[hw or "cpu"] = round(s, 2) if ok else (loi or "lỗi")
-        if ok and (tot is None or s < tot * (1.0 if hw is None else 0.87)):     # GPU phải nhanh hơn CPU ≥ 13% mới dùng
-            tot, ket = s, a
-    m = dict((_pc_doc().get("giai_ma") or {}))
-    m[loai] = {"khoa": khoa, "tham_so": ket, "thu": thu, "luc": _time.strftime("%Y-%m-%d %H:%M")}
-    # 1.2.13: GPU thua vì QUÁ GIỜ (máy đang bận việc khác) ≠ GPU không giải mã được → chỉ nhớ 6 giờ rồi thử lại
-    if any(isinstance(v, str) and _qua_gio(v) for v in thu.values()):
-        m[loai]["het_han"] = _time.time() + 6 * 3600
-    _pc_ghi("giai_ma", m)
-    return list(ket)
-
-
-# ── nhận giọng (faster-whisper): GPU chỉ khi đã thử chạy THẬT được
-def _dll_nvidia():
-    """thư viện CUDA cài bằng pip (nvidia-cublas-cu12, nvidia-cudnn-cu12) nằm trong site-packages/nvidia/*/bin — báo Windows tìm ở đó"""
-    if HE != "win":
-        return []
-    import glob as _g, site as _s
-    ds = []
-    for sp in set(_s.getsitepackages() + [os.path.join(sys.prefix, "Lib", "site-packages")]):
-        ds += [d for d in _g.glob(os.path.join(sp, "nvidia", "*", "bin")) if os.path.isdir(d)]
-    for d in ds:
-        try:
-            os.add_dll_directory(d)
-        except (OSError, AttributeError):
-            pass
-        if d not in os.environ.get("PATH", ""):
-            os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
-    return ds
-
-
-_THU_WHISPER = r'''
-import sys, os, numpy as np
-sys.path.insert(0, sys.argv[2]); import nen_tang as NT; NT._dll_nvidia()
-from faster_whisper import WhisperModel
-m = WhisperModel(sys.argv[1], device="cuda", compute_type="float16")
-segs, _ = m.transcribe(np.zeros(16000 * 2, dtype=np.float32), language="vi")
-list(segs); print("GPU_OK")
+# ── nhận giọng: lõi 1.3 (v3/doc/loi.py) chạy faster-whisper — CPU, hoặc CUDA trên Windows khi đủ điều kiện (F-17, loi._thiet_bi)
+# D-08 đợt 2 (giả định, sửa lại: theo chính sách F-17 đang có trong lõi — anh đổi chính sách thì chỉ cần đổi loi._thiet_bi, tệp này
+# tự theo): báo thiết bị THẬT bằng CHÍNH hàm chọn thiết bị của lõi, chạy trong tiến trình con có hạn, KHÔNG nạp mô hình.
+WHISPER_TOI_DA = 60          # giây — tiến trình con chỉ import ctranslate2 + đếm card, không nạp mô hình
+_THU_THIET_BI = r'''
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import chung
+from doc import loi
+cfg = chung.cau_hinh().get("whisper") or {}
+tb, ly = loi._thiet_bi(cfg)
+kieu = cfg.get("compute_cuda", "int8_float16") if tb == "cuda" else cfg.get("compute", "int8")
+print("TB " + json.dumps({"thiet_bi": tb, "kieu": kieu, "ly_do": ly}, ensure_ascii=False), flush=True)
 '''
 
 
-def whisper_thiet_bi(model="large-v3-turbo"):
-    """→ ("cuda", "float16") nếu đã THỬ nhận giọng trên GPU chạy được; không thì ("cpu", "int8"). Kết quả nhớ theo driver + thư viện."""
-    if APPLE_SILICON or os.environ.get("STUDIO_CPU_ONLY"):
-        return "cpu", "int8"
-    _dll_nvidia()
+def _kieu_whisper_v3():
+    """compute_type lõi 1.3 dùng: cau-hinh.json {"v3": {"whisper": {"compute": …}}}, không ghi thì "int8" (như v3/chung.MAC_DINH)"""
+    p = os.path.join(os.path.dirname(DIR), "cau-hinh.json")
     try:
-        import ctranslate2
-        so_gpu = ctranslate2.get_cuda_device_count()
-        ct2 = ctranslate2.__version__
-    except Exception:
-        return "cpu", "int8"
-    if so_gpu < 1:
-        return "cpu", "int8"
-    khoa = f"{ct2}|{nvidia().get('driver', '')}|{len(_dll_nvidia())}"
-    c = _pc_doc().get("whisper") or {}
-    if c.get("khoa") == khoa and _time.time() < c.get("het_han", 9e12):
-        return (c["thiet_bi"], c["kieu"])
+        with open(p, encoding="utf-8") as f:
+            c = _json.load(f)
+        k = ((c.get("v3") or {}).get("whisper") or {}).get("compute") if isinstance(c, dict) else None
+        return k if isinstance(k, str) and k.strip() else "int8"
+    except FileNotFoundError:
+        return "int8"
+    except (OSError, ValueError, AttributeError) as e:
+        print(f"⚠ Không đọc được {p} ({type(e).__name__}: {e}) — báo kiểu nhận giọng mặc định int8.", file=sys.stderr, flush=True)
+        return "int8"
+
+
+def _thiet_bi_loi_v3():
+    """→ {"thiet_bi": "cpu"|"cuda"|"chua_ro", "kieu", "ly_do"} theo v3/doc/loi._thiet_bi (tiến trình con, trần WHISPER_TOI_DA giây)"""
+    v3 = os.path.join(os.path.dirname(DIR), "v3")
+    kieu_cpu = _kieu_whisper_v3()
+    if HE != "win":                                        # loi._thiet_bi: macOS không có CUDA, Linux chưa hỗ trợ → CPU (không cần hỏi)
+        return {"thiet_bi": "cpu", "kieu": kieu_cpu,
+                "ly_do": "nhận giọng bằng faster-whisper trên CPU (" + ("macOS không có CUDA" if HE == "mac" else "Linux chưa hỗ trợ") + ")"}
+    if not os.path.isfile(os.path.join(v3, "doc", "loi.py")):
+        return {"thiet_bi": "cpu", "kieu": kieu_cpu, "ly_do": "không thấy lõi 1.3 (v3/doc/loi.py) — báo CPU"}
+    py = python_venv() if os.path.isfile(python_venv()) else sys.executable
     try:
-        r = subprocess.run([sys.executable, "-c", _THU_WHISPER, _ten_fw(model), DIR], capture_output=True, text=True,
-                           errors="replace", timeout=240, creationflags=_AN)
-        ok = "GPU_OK" in r.stdout
-        ly_do = "" if ok else ((r.stderr or r.stdout).strip().splitlines() or ["tiến trình thử bị dừng"])[-1][:200]
+        r = subprocess.run([py, "-c", _THU_THIET_BI, v3], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=WHISPER_TOI_DA, creationflags=_AN, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+        dong = [d for d in (r.stdout or "").splitlines() if d.startswith("TB ")]
+        if not dong:
+            loi = ((r.stderr or "").strip().splitlines() or [f"mã thoát {r.returncode}"])[-1]
+            raise RuntimeError(loi[:160])
+        j = _json.loads(dong[-1][3:])
+        tb = j.get("thiet_bi") if j.get("thiet_bi") in ("cpu", "cuda") else "cpu"
+        ly = j.get("ly_do") or ("nhận giọng trên card NVIDIA (CUDA)" if tb == "cuda" else
+                                "nhận giọng bằng faster-whisper trên CPU (máy không có card NVIDIA dùng được, hoặc đã chọn «chỉ CPU»)")
+        return {"thiet_bi": tb, "kieu": str(j.get("kieu") or kieu_cpu), "ly_do": ly}
+    except subprocess.TimeoutExpired:
+        ly = f"không kiểm được thiết bị nhận giọng (quá {WHISPER_TOI_DA} s) — lõi tự chọn CPU/CUDA lúc nhận giọng"
     except Exception as e:
-        ok, ly_do = False, f"thử GPU quá lâu/lỗi: {e}"[:200]
-    kq = ("cuda", "float16") if ok else ("cpu", "int8")
-    ghi = {"khoa": khoa, "thiet_bi": kq[0], "kieu": kq[1], "ly_do": ly_do, "luc": _time.strftime("%Y-%m-%d %H:%M")}
-    if not ok and _qua_gio(ly_do):                     # 1.2.13: thử lúc máy quá tải → chỉ nhớ 6 giờ, máy rảnh tự thử lại
-        ghi["het_han"] = _time.time() + 6 * 3600
-    _pc_ghi("whisper", ghi)
-    return kq
+        ly = f"không kiểm được thiết bị nhận giọng ({type(e).__name__}: {str(e)[:160]}) — lõi tự chọn CPU/CUDA lúc nhận giọng"
+    return {"thiet_bi": "chua_ro", "kieu": kieu_cpu, "ly_do": ly}
 
 
-# ───────────────────────────── nhận dạng giọng nói
-MODEL_FW = {"whisper-small": "small", "whisper-large-v3-turbo": "large-v3-turbo", "whisper-large-v3": "large-v3"}
-
-
-def _ten_fw(model):
-    ten = model.split("/")[-1].replace("-mlx", "")
-    return MODEL_FW.get(ten, ten)
+def whisper_thiet_bi(model="large-v3-turbo"):
+    """→ (thiết bị, kiểu) — thiết bị nhận giọng THẬT của lõi 1.3: "cpu" | "cuda" | "chua_ro" (kiểm không được) — tham số `model` giữ
+    cho tương thích, không còn dùng.
+    1.2.23 (D-08): bỏ việc thử NẠP large-v3-turbo lên CUDA (tới 240 s). Đợt 2: không còn khẳng định cứng "luôn CPU" (sai từ khi lõi có
+    F-17 — loi._thiet_bi chọn CUDA trên Windows khi đủ cuBLAS 12 + ctranslate2 thấy card): hỏi CHÍNH loi._thiet_bi trong tiến trình
+    con có hạn (không nạp mô hình), ghi phan-cung.json mục "whisper" {thiet_bi, kieu, ly_do, luc, nguon} cho Bác sĩ / bộ cài đọc."""
+    kq = _thiet_bi_loi_v3()
+    c = _pc_doc().get("whisper") or {}
+    if any(c.get(k) != kq[k] for k in ("thiet_bi", "kieu", "ly_do")) or c.get("nguon") != "v3/doc/loi._thiet_bi":
+        _pc_ghi("whisper", dict(kq, luc=_time.strftime("%Y-%m-%d %H:%M"), nguon="v3/doc/loi._thiet_bi"))
+    return kq["thiet_bi"], kq["kieu"]
 
 
 def bo_nhan_dang():
-    return "mlx-whisper" if APPLE_SILICON else "faster-whisper"
-
-
-_MH_GIONG = {}
-
-
-def _mo_hinh_giong(WM, ten, tb, kieu):
-    """1.2.13: nạp mô hình giọng MỘT lần mỗi tiến trình (trước: mỗi clip nạp lại — 20–30 clip là 20–30 lần nạp)"""
-    k = (ten, tb, kieu)
-    if k not in _MH_GIONG:
-        _MH_GIONG.clear()
-        _MH_GIONG[k] = WM(ten, device=tb, compute_type=kieu)
-    return _MH_GIONG[k]
-
-
-def nhan_dang(wav, model, **kw):
-    """→ {"segments": [{"start","end","text","words":[{"start","end","word","probability"}]}]} — cùng dạng mlx-whisper"""
-    kw.setdefault("language", "vi")
-    if APPLE_SILICON:
-        import mlx_whisper
-        return mlx_whisper.transcribe(wav, path_or_hf_repo=model, word_timestamps=True, **kw)
-    from faster_whisper import WhisperModel
-    tb, kieu = whisper_thiet_bi(model)                 # 1.2.12: GPU chỉ khi đã thử chạy thật được (không còn "lỗi CUDA")
-
-    def chay(tb, kieu):
-        m = _mo_hinh_giong(WhisperModel, _ten_fw(model), tb, kieu)
-        segs, _ = m.transcribe(wav, language=kw["language"], word_timestamps=True,
-                               condition_on_previous_text=kw.get("condition_on_previous_text", False))
-        out = []
-        for s in segs:                                  # lỗi CUDA nổ ra ở đây (lúc chạy), không phải lúc tạo mô hình
-            out.append({"start": s.start, "end": s.end, "text": s.text,
-                        "words": [{"start": w.start, "end": w.end, "word": w.word, "probability": w.probability}
-                                  for w in (s.words or [])]})
-        return {"segments": out}
-    if tb == "cuda":
-        try:
-            return chay("cuda", kieu)
-        except Exception as e:                          # GPU hỏng giữa chừng → nhớ lại là CPU cho máy này, chạy lại bằng CPU
-            c = _pc_doc().get("whisper") or {}
-            c.update(thiet_bi="cpu", kieu="int8", ly_do=f"lỗi khi chạy: {e}"[:200])
-            _pc_ghi("whisper", c)
-    return chay("cpu", "int8")
-
-
-# ───────────────────────────── tách người
-def bo_tach_nguoi():
-    return "apple-vision" if HE == "mac" else "mediapipe"
-
-
-def tach_nguoi(vao, ra, muc="balanced"):
-    """thư mục khung PNG `vao` → thư mục mặt nạ xám cùng tên `ra` (trắng = người)"""
-    os.makedirs(ra, exist_ok=True)
-    if HE == "mac":
-        bin_ = os.path.join(DIR, "tach_nguoi")
-        if not os.path.exists(bin_):
-            # 1.2.21: KHÔNG biên dịch Swift lúc chạy (cần Xcode, tach_nguoi.swift không còn trong gói) — lõi 1.3 tách người bằng
-            # MODNet (onnxruntime, v3/doc/alpha.py); đường 1.x trên Mac chỉ dùng được khi có bản dựng sẵn `scripts/tach_nguoi`
-            raise RuntimeError("tách người đường 1.x trên Mac cần bản dựng sẵn scripts/tach_nguoi (không có) — dùng lõi 1.3 (MODNet/onnxruntime)")
-        subprocess.run([bin_, vao, ra, muc], check=True, capture_output=True)
-        return ra
-    import numpy as np
-    from PIL import Image
-    import mediapipe as mp
-    with mp.solutions.selfie_segmentation.SelfieSegmentation(model_selection=1 if muc != "fast" else 0) as seg:
-        for f in sorted(os.listdir(vao)):
-            if not f.lower().endswith((".png", ".jpg")):
-                continue
-            a = np.asarray(Image.open(os.path.join(vao, f)).convert("RGB"))
-            m = seg.process(a).segmentation_mask
-            Image.fromarray((np.clip(m, 0, 1) * 255).astype(np.uint8), "L").save(
-                os.path.join(ra, os.path.splitext(f)[0] + ".png"))
-    return ra
+    """bộ nhận dạng giọng lõi 1.3 dùng (mọi hệ, kể cả Mac Apple Silicon — không còn mlx-whisper)"""
+    return "faster-whisper"
 
 
 def thieu():
-    """liệt kê thứ còn thiếu trên máy này (dùng cho kit.py / tu_kiem.py)"""
+    """liệt kê thứ còn thiếu trên máy này (cai_dat.py in qua `python nen_tang.py`).
+    1.2.23: lõi 1.3 chỉ cần faster-whisper trên mọi hệ (không còn mlx-whisper / mediapipe — xem C-10, C-11)."""
     l = []
     for b in ("ffmpeg", "ffprobe"):
         if not shutil.which(b):
             l.append(f"{b} (Mac: brew install ffmpeg · Windows: winget install Gyan.FFmpeg)")
-    goi = ["mlx_whisper"] if APPLE_SILICON else ["faster_whisper"]
-    if HE != "mac":
-        goi.append("mediapipe")
-    for g in goi:
+    for g in ("faster_whisper",):
         try:
             __import__(g)
         except Exception:
             l.append(f"gói Python {g.replace('_', '-')} (cài vào .venv của skill)")
-    # 1.2.21: không còn đòi swiftc trên Mac — tách người của lõi 1.3 dùng onnxruntime (bác sĩ máy kiểm)
     return l
 
 
@@ -432,9 +300,7 @@ if __name__ == "__main__":
     print(f"Hệ điều hành : {HE}{' (Apple Silicon)' if APPLE_SILICON else ''}")
     print(f"GPU NVIDIA   : {nvidia() or 'không có'}")
     print(f"Mã hoá       : {_bo_ma_hoa()}")
-    print(f"Nhận giọng   : {'/'.join(whisper_thiet_bi())}  ({(_pc_doc().get('whisper') or {}).get('ly_do') or 'ok'})")
-    print(f"Nhận dạng    : {bo_nhan_dang()}")
-    print(f"Tách người   : {bo_tach_nguoi()}")
+    print(f"Nhận giọng   : {bo_nhan_dang()} · {'/'.join(whisper_thiet_bi())}")
     print(f"Kho mặc định : {kho_mac_dinh()}")
     print(f"Thư mục tạm  : {tam()}")
     t = thieu()

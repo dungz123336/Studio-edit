@@ -266,6 +266,11 @@
       "nen_mo": {
        "type": "boolean"
       },
+      "nen_mau": {
+       "type": "string",
+       "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$",
+       "description": "màu nền thẻ ĐO được từ mẫu (#RRGGBB, nền mờ thì #RRGGBBAA); không đo được thì bỏ trống — máy không suy từ palette"
+      },
       "co_icon": {
        "type": "boolean"
       }

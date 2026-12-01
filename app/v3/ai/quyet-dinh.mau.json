@@ -1,16 +1,17 @@
 {
  "phien": 1,
- "ly_do": "Mẫu chuẩn (bộ hồi quy, AI chép khi viết quyết định kênh): sans đậm, chữ sáng trên nền tối, phụ đề nền tối đáy khung, hoạt ảnh ngắn. Khớp đúng trường engine đọc (dung/mau/bang.py).",
+ "_chi_kiem_thu": true,
+ "ly_do": "BỘ GIÁ TRỊ TRUNG TÍNH CHỈ CHO KIỂM THỬ / HỒI QUY (đúng khuôn để máy chạy được): font Inter có sẵn trong gói, mọi màu là thang xám. KHÔNG phải gu, KHÔNG dùng làm nền quyết định cho kênh thật — kênh viết quyết định riêng theo khuôn.",
  "font": {
-  "tieu_de": "Be Vietnam Pro",
-  "phu_de": "Be Vietnam Pro",
-  "nhan": "Be Vietnam Pro"
+  "tieu_de": "Inter",
+  "phu_de": "Inter",
+  "nhan": "Inter"
  },
  "bang_mau": {
-  "nhan": "#FFCC00",
-  "nhan2": "#FF9F1C",
+  "nhan": "#C8C8C8",
+  "nhan2": "#AAAAAA",
   "sang": "#FFFFFF",
-  "toi": "#0A0F1A"
+  "toi": "#0F0F0F"
  },
  "chu": {
   "co": 72,
@@ -88,7 +89,11 @@
   "w": 8,
   "ve": 0.4,
   "ease": "out",
-  "mau": "#FFCC00"
+  "mau": "#C8C8C8",
+  "mui_ten": {
+   "dai": 3,
+   "goc": 28.6
+  }
  },
  "phu_de": {
   "che_do": "cum",
@@ -98,7 +103,7 @@
   "lang_ngat": 0.5,
   "tween": 0.2,
   "nhuong_cho": 0.2,
-  "mau_noi": "#FFCC00",
+  "mau_noi": "#C8C8C8",
   "hien": "noi",
   "khi_chong": "doi",
   "an_khi_lop_chu": false,
@@ -141,7 +146,9 @@
    "ra": {
     "kieu": "none"
    }
-  }
+  },
+  "ngat_dau_cau": 0.4,
+  "gop_mot_tu": true
  },
  "anim": {
   "vao": {
@@ -242,7 +249,7 @@
   }
  },
  "nen_moi": {
-  "mau": "#0E0E12",
+  "mau": "#0E0E0E",
   "mo_sigma": 24,
   "toi": 0.15,
   "kieu": "mau",
@@ -251,7 +258,8 @@
  },
  "chuyen_canh": {
   "flash_dai": 0.2,
-  "zoom_dai": 0.3
+  "zoom_dai": 0.3,
+  "flash_len": 0.3
  },
  "cat": {
   "nhip": "vua"

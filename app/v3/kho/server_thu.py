@@ -2,16 +2,90 @@
 """Máy chủ KHO (Studio tự bật, cổng 4789; chạy tay mặc định 4801): /api/kho/* → kho/api.py, còn lại tĩnh từ v3/web-kho/.
     python kho/server_thu.py [cổng] [-q]
 Mở: http://127.0.0.1:4801/kho.html
-1.2.21: ghi PID + cổng vào <kho_chi_muc>/server_thu.pid (dòng 1 = pid, dòng 2 = cổng) để Studio tắt được khi tắt/cập nhật; xoá khi thoát."""
-import os, sys, json, threading, types
+1.2.21: ghi PID + cổng vào <kho_chi_muc>/server_thu.pid (dòng 1 = pid, dòng 2 = cổng) để Studio tắt được khi tắt/cập nhật; xoá khi thoát.
+1.2.23 (K-01): chỉ phục vụ trình duyệt/tiến trình TRÊN MÁY NÀY —
+    · Host phải là 127.0.0.1|localhost|[::1]:<cổng> (chặn DNS-rebinding đọc /api/kho/ds, tải tệp kho);
+    · /api/kho/* từ trang web lạ (Origin không phải máy này, hoặc Sec-Fetch-Site: cross-site) → 403;
+    · đường có TÁC DỤNG PHỤ (lập chỉ mục, gắn nghĩa AI tốn lượt Claude, gói kho video ghi vào dự án, sinh/ép xem trước) cần THẺ ngẫu nhiên
+      `the=<thẻ>` (hoặc header X-Kho-The) — thẻ tạo mỗi lần bật máy chủ, chỉ trang kho cùng origin đọc được qua /kho-the (không CORS);
+      `<img src=…/api/kho/gan-nghia>` từ trang lạ (trình duyệt cũ không gửi Sec-Fetch-*) vẫn bị chặn vì không có thẻ;
+    · ngân sách gắn nghĩa kẹp ≤ TRAN_NGAN_SACH USD mỗi lần chạy; trang HTML chỉ được nhúng (iframe) bởi trang trên máy này.
+    EventSource chỉ gửi GET nên dùng thẻ trong query thay vì bắt POST (thẻ bí mật = chống CSRF đúng chuẩn)."""
+import os, sys, json, threading, types, secrets, hmac
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlsplit, unquote
+from urllib.parse import urlsplit, unquote, parse_qsl, urlencode
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import chung
 from kho import api
 
 CONG = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 4801
 TINH = os.path.join(chung.APP, "web-kho")          # giao diện kho (nhúng vào khung Kho của Studio)
+THE = secrets.token_urlsafe(24)                    # K-01: thẻ chống trang lạ gọi đường có tác dụng phụ — đổi mỗi lần bật máy chủ
+TRAN_NGAN_SACH = 20.0                              # K-01/K-19: trần USD cho MỘT lần gắn nghĩa AI (an toàn, không phải gu) — bấm lại để tiếp
+_MAY_NAY = ("127.0.0.1", "localhost", "::1")
+
+
+def _host_hop_le(host):
+    """Host header (khi có) phải trỏ đúng máy chủ này trên máy này — trang lạ dùng DNS-rebinding gửi Host là tên miền của nó"""
+    if not host:
+        return True                                # HTTP/1.0 không gửi Host — trình duyệt luôn gửi, nên không mở lỗ
+    return host.strip().lower() in (f"127.0.0.1:{CONG}", f"localhost:{CONG}", f"[::1]:{CONG}")
+
+
+def _origin_may_nay(origin):
+    """Origin là một trang trên chính máy này (Studio 127.0.0.1:<cổng Studio>, chính trang kho, localhost) — 'null'/tên miền khác → False"""
+    try:
+        u = urlsplit(origin or "")
+        return u.scheme in ("http", "https") and (u.hostname or "") in _MAY_NAY
+    except ValueError:
+        return False
+
+
+def can_the(duong, q):
+    """đường /api/kho/* có tác dụng phụ (tốn lượt Claude, ghi tệp, chiếm CPU dài) → cần thẻ"""
+    d = duong.rstrip("/")
+    if d in ("/api/kho/lap", "/api/kho/gan-nghia", "/api/kho/goi-video", "/api/kho/hieu-ung"):
+        return True
+    return d == "/api/kho/xem-truoc" and q.get("ep") in ("1", "true")
+
+
+def kiem_yeu_cau(duong, query, headers):
+    """→ None nếu cho qua, hoặc (mã, câu lỗi tiếng Việt). headers: dict-like (.get). Tách riêng để kiểm thử không cần mở cổng."""
+    if not _host_hop_le(headers.get("Host")):
+        return 403, "Máy chủ kho chỉ nhận yêu cầu tới 127.0.0.1/localhost của máy này (Host lạ — có thể là trang web dùng DNS-rebinding)."
+    if not (duong.startswith("/api/kho/") or duong.rstrip("/") == "/kho-the"):
+        return None                                # tệp tĩnh của giao diện kho
+    origin = headers.get("Origin")
+    if origin and not _origin_may_nay(origin):
+        return 403, f"Trang {origin[:80]} không được gọi máy chủ kho của Studio."
+    if (headers.get("Sec-Fetch-Site") or "").lower() == "cross-site" and not _origin_may_nay(origin):
+        return 403, "Yêu cầu tới kho đến từ một trang web khác (cross-site) — đã chặn."
+    q = dict(parse_qsl(query or "", keep_blank_values=True))
+    if duong.startswith("/api/kho/") and can_the(duong, q):
+        the = q.get("the") or headers.get("X-Kho-The") or ""
+        if not the or not hmac.compare_digest(str(the), THE):
+            return 403, ("Thiếu hoặc sai thẻ kho — tải lại trang kho (máy chủ kho vừa khởi động lại?). "
+                         "Đường này có tác dụng phụ nên chỉ trang kho của Studio được gọi.")
+    return None
+
+
+def kep_query(duong, query):
+    """chuẩn tham số trước khi chuyển cho api: bỏ `the` (không phải tham số api); gắn nghĩa: ngan_sach kẹp (0, TRAN_NGAN_SACH], sai → bỏ"""
+    ds = [(k, v) for k, v in parse_qsl(query or "", keep_blank_values=True) if k != "the"]
+    if duong.rstrip("/") == "/api/kho/gan-nghia":
+        ra = []
+        for k, v in ds:
+            if k == "ngan_sach":
+                try:
+                    x = float(v)
+                except ValueError:
+                    continue
+                if not (x > 0):                    # NaN / âm / 0 → bỏ, api dùng mặc định của nó
+                    continue
+                v = f"{min(x, TRAN_NGAN_SACH):.2f}"
+            ra.append((k, v))
+        ds = ra
+    return urlencode(ds)
 
 
 def duong_pid():
@@ -156,12 +230,47 @@ class Xl(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_POST(self):
+        try:                                       # K-01: đọc bỏ thân POST (kết nối keep-alive không lệch), rồi kiểm như GET
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n > 1_000_000:
+            self.close_connection = True
+            return self._gui(413, "application/json; charset=utf-8",
+                             json.dumps({"loi": "thân yêu cầu quá lớn"}, ensure_ascii=False).encode("utf-8"))
+        if n > 0:
+            self.rfile.read(n)
         self.do_GET()
+
+    def _tu_choi(self, ma, cau):
+        sys.stderr.write(f"(kho: từ chối {self.command} {self.path[:100]} — {cau})\n")
+        return self._gui(ma, "application/json; charset=utf-8", json.dumps({"loi": cau, "can_the": True}, ensure_ascii=False).encode("utf-8"),
+                         {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
     def do_GET(self):
         u = urlsplit(self.path)
+        chan = kiem_yeu_cau(u.path, u.query, self.headers)
+        if chan:
+            return self._tu_choi(*chan)
+        if u.path.rstrip("/") == "/kho-the":       # K-01: thẻ cho trang kho (cùng origin; không CORS → trang lạ không đọc được)
+            sfs = (self.headers.get("Sec-Fetch-Site") or "").lower()
+            if sfs and sfs not in ("same-origin", "none"):
+                return self._tu_choi(403, "Thẻ kho chỉ cấp cho chính trang kho.")
+            return self._gui(200, "application/json; charset=utf-8",
+                             json.dumps({"the": THE, "tran_ngan_sach": TRAN_NGAN_SACH}).encode("utf-8"),
+                             {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+        if u.path.rstrip("/") == "/api/kho/nghe-trang-thai":   # K-03/T4-16: trạng thái mô hình nghe (CLAP) cho tab Kho — chỉ đọc
+            try:
+                from kho import clap_chi_muc as _CM
+                tt = _CM.trang_thai()
+            except Exception as ex:
+                tt = {"co_mo_hinh": False, "cau": f"Không đọc được trạng thái mô hình nghe: {type(ex).__name__}: {ex}"}
+            return self._gui(200, "application/json; charset=utf-8", json.dumps(tt, ensure_ascii=False).encode("utf-8"),
+                             {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
         if u.path.startswith("/api/kho/"):
-            st, mime, body, hdr = api.xu_ly_day_du(u.path, u.query, {"Range": self.headers.get("Range")})
+            st, mime, body, hdr = api.xu_ly_day_du(u.path, kep_query(u.path, u.query), {"Range": self.headers.get("Range")})
+            hdr = dict(hdr or {})
+            hdr.setdefault("X-Content-Type-Options", "nosniff")
             return self._gui(st, mime, body, hdr)
         p = unquote(u.path).lstrip("/") or "kho.html"
         p = os.path.normpath(os.path.join(TINH, p))
@@ -171,7 +280,9 @@ class Xl(BaseHTTPRequestHandler):
             body = f.read()
         return self._gui(200, api._mime(p) if not p.endswith((".html", ".js", ".css")) else
                          {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8"}[p.rsplit(".", 1)[1]],
-                         body, {"Cache-Control": "no-cache"})
+                         body, {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
+                                # K-01: chỉ trang trên máy này được nhúng trang kho (chống trang lạ nhúng iframe rồi lừa bấm)
+                                "Content-Security-Policy": "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*"})
 
 
 if __name__ == "__main__":

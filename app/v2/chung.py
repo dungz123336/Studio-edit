@@ -2,9 +2,10 @@
 # © 2026 Studio dựng video. STUDIO-DUNG-VIDEO · BAN QUYEN.
 # Phần mềm có bản quyền. CẤM sao chép, sửa đổi, dịch ngược, phân phối lại dưới mọi hình thức.
 # Mọi hành vi dùng/chia sẻ trái phép đều bị truy vết theo mã bản quyền gắn trong bản giao.
-"""Tiện ích chung Studio 2.0: đường dẫn, lệnh ngoài, json, băm, hồ sơ & token, khổ hình.
-Không ghi cứng đường dẫn máy — mọi thứ đi qua đây."""
-import os, sys, json, hashlib, subprocess, unicodedata, time, copy, glob
+"""Tiện ích chung Studio 2.0: đường dẫn, lệnh ngoài, json, băm, thư mục dự án, ffprobe.
+Không ghi cứng đường dẫn máy — mọi thứ đi qua đây. Không mang màu / font / cỡ / nhịp nào: 1.2.23 (D-15) đã gỡ TOKEN_MAC_DINH, BANG_NHAN,
+token(), token_video(), font_path(), dai_muc_tieu() và các hàm phụ chỉ chúng dùng (không còn nơi gọi; phong cách do AI / kênh quyết)."""
+import os, sys, json, hashlib, subprocess, time, unicodedata
 
 V2 = os.path.dirname(os.path.abspath(__file__))
 SKILL = os.path.dirname(V2)
@@ -26,10 +27,6 @@ if os.name == "nt":
         pass
 
 
-def nfc(s):
-    return unicodedata.normalize("NFC", s) if isinstance(s, str) else s
-
-
 def python_skill():
     selected = python_da_chon()
     if selected:
@@ -38,10 +35,22 @@ def python_skill():
     return p if os.path.exists(p) else sys.executable
 
 
-def sh(cmd, kiem=True, **kw):
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **kw)
+def sh(cmd, kiem=True, timeout=None, **kw):
+    """chạy lệnh ngoài → CompletedProcess. 1.2.23 (T2-13): `timeout` (giây) — quá hạn thì tiến trình bị tắt và trả returncode 124
+    (stderr "TIMEOUT <giây>", cùng quy ước v3/chung.sh), không treo vô hạn; kiem=True thì mã ≠ 0 (kể cả 124) → RuntimeError tiếng Việt.
+    Lệnh không có (FileNotFoundError) → returncode 127."""
+    if os.name == "nt":
+        kw.setdefault("creationflags", 0x08000000)          # không bật cửa sổ console
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, **kw)
+    except subprocess.TimeoutExpired as ex:
+        r = subprocess.CompletedProcess(cmd, 124, ex.stdout if isinstance(ex.stdout, str) else "", f"TIMEOUT {timeout}")
+    except FileNotFoundError as ex:
+        r = subprocess.CompletedProcess(cmd, 127, "", f"không có lệnh {cmd[0]!r}: {ex}")
     if kiem and r.returncode:
-        raise RuntimeError(f"Lệnh lỗi: {' '.join(map(str, cmd[:6]))} …\n{r.stderr[-1500:]}")
+        if r.returncode == 124:
+            raise RuntimeError(f"Lệnh quá hạn {timeout} s: {' '.join(map(str, cmd[:6]))} …")
+        raise RuntimeError(f"Lệnh lỗi: {' '.join(map(str, cmd[:6]))} …\n{(r.stderr or '')[-1500:]}")
     return r
 
 
@@ -80,270 +89,128 @@ def bay_gio():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
-# ───────── kho
-def kho():
-    """thư mục kho sạch (VideoKit-Free) — dùng kit.kho() của 1.x để tôn trọng cấu hình máy"""
-    try:
-        import kit
-        return kit.kho()
-    except Exception:
-        d = os.path.expanduser("~/Videos/VideoKit-Free")
-        return d
-
-
-def bo_mua():
-    try:
-        import kit
-        return kit.bo_mua()
-    except Exception:
-        return ""
-
-
-def thu_muc_ban_do():
-    d = os.path.join(kho(), "ban-do-kho")
-    os.makedirs(d, exist_ok=True)
-    return d
-
-
-def tim_file(ten, goc=None):
-    """tìm file theo tên (so NFC) trong kho sạch + bộ mua"""
-    ten = nfc(ten)
-    for g in ([goc] if goc else [kho(), bo_mua()]):
-        if not g or not os.path.isdir(g):
-            continue
-        for r, _, fs in os.walk(g):
-            for f in fs:
-                if nfc(f) == ten:
-                    return os.path.join(r, f)
-    return None
-
-
-_DUONG_THAT = {}
-
-
-def duong_that(p):
-    """đường dẫn có thật trên đĩa dù tên thư mục là NFC hay NFD (bộ quà tặng giải nén từ Mac lưu NFD; danh mục ghi NFC)"""
-    if not p:
-        return None
-    if os.path.exists(p):
-        return p
-    if p in _DUONG_THAT:
-        return _DUONG_THAT[p]
-    q = os.path.normpath(p)
-    phan = q.split(os.sep)
-    cur = phan[0] + os.sep if phan[0].endswith(":") else (os.sep if q.startswith(os.sep) else phan[0])
-    for x in phan[1:]:
-        nx = nfc(x)
-        try:
-            khop = next((y for y in os.listdir(cur) if nfc(y) == nx), None)
-        except OSError:
-            khop = None
-        if khop is None:
-            _DUONG_THAT[p] = None
-            return None
-        cur = os.path.join(cur, khop)
-    _DUONG_THAT[p] = cur
-    return cur
-
-
-def thu_muc_font():
-    return [p for p in (os.path.join(kho(), "fonts"), os.path.join(kho(), "fonts", "tinh"), os.path.join(V2, "font-them")) if os.path.isdir(p)]
-
-
-DAM_LUI = {}      # 1.3: đường font biến thiên dùng THAY một bản đậm cụ thể đang thiếu → độ đậm cần đặt
-
-
-def do_dam_tu_ten(ten):
-    """'Lexend-SemiBold.ttf' → 600 · 'X-Black' → 900 · không rõ → None"""
-    t = os.path.splitext(os.path.basename(str(ten)))[0].lower().replace(" ", "").replace("_", "")
-    for k, v in (("extralight", 200), ("ultralight", 200), ("semibold", 600), ("demibold", 600), ("extrabold", 800),
-                 ("ultrabold", 800), ("thin", 100), ("light", 300), ("medium", 500), ("black", 900), ("heavy", 900),
-                 ("bold", 700), ("regular", 400)):
-        if k in t:
-            return v
-    return None
-
-
-def font_path(ten):
-    if not ten:
-        ten = "BeVietnamPro-Bold.ttf"
-    if os.path.isabs(ten):
-        that = duong_that(ten)
-        if that:
-            return that
-    for d in thu_muc_font():
-        p = os.path.join(d, ten)
-        if os.path.exists(p):
-            return p
-    p = tim_file(ten)
-    if p:
-        return p
-    ho = os.path.splitext(os.path.basename(ten))[0].split("-")[0].lower()      # 1.3: thiếu đúng file → cùng HỌ (vd Lexend-Var)
-    for d in thu_muc_font():
-        for f in sorted(os.listdir(d)):
-            if f.lower().startswith(ho) and f.lower().endswith((".ttf", ".otf")):
-                p = os.path.join(d, f)
-                dam = do_dam_tu_ten(ten)
-                if dam and "var" in f.lower():          # bản biến thiên: nhớ độ đậm được yêu cầu (vd SemiBold → 600) cho nen.F
-                    DAM_LUI[p] = dam
-                return p
-    for ten2 in ("BeVietnamPro-Bold.ttf", "Inter-Var.ttf"):    # lùi về font đi kèm skill (v2/font-them) — không bao giờ dừng vì thiếu kho
-        for d in thu_muc_font():
-            p = os.path.join(d, ten2)
-            if os.path.exists(p):
-                return p
-    raise FileNotFoundError(ten)
-
-
-# ───────── hồ sơ & token
-def ho_so_hien_tai():
-    if os.environ.get("HO_SO", "").strip():
-        return os.environ["HO_SO"].strip()
-    try:
-        return open(os.path.join(CA_NHAN, "HIEN-TAI"), encoding="utf-8").read().strip() or None
-    except OSError:
-        return None
-
-
-BANG_NHAN = ["#FF6B5A", "#18C3B4", "#8B6CFF", "#B6E62E", "#3BA7FF", "#FF4FA3", "#FF8A1F", "#3DDC97", "#E5384F", "#5B8CFF"]
-TOKEN_MAC_DINH = {
-    "mau": {"sang": "#FAF8F2", "toi": "#111114", "nhan": "#F2C230", "nhan_tu_canh": True},
-    "chu": {"phu_de": {"font": "BeVietnamPro-Bold.ttf", "co": 60, "vi_tri": "tu_chon", "che_do": "tu_chon"},
-            "nhan": {"font": "BeVietnamPro-Black.ttf", "font_phu": "PlayfairDisplay-Italic.ttf"},
-            "tieu_de": {"font": "Anton-Regular.ttf"}},
-    "am": {"giong": -16.0, "nhac_duoi_giong": 18.0, "dich": -15.5, "dinh": -2.0, "nen_lra": None},
-    "khung": "9:16", "toc_do": 1.0,
-    "cam": [], "luat_cung": ["khong_den_trang"], "tu_duyet": True,
-    "bia": {"kieu_uu_tien": [], "xu_ly_chu": "bong_mem"},
-    "phong_cach_nhanh": None,
-}
-
-
-def _tron(a, b):
-    out = copy.deepcopy(a)
-    for k, v in (b or {}).items():
-        if k.startswith("_"):
-            continue
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _tron(out[k], v)
-        else:
-            out[k] = v
-    return out
-
-
-def token(ho_so=None, goi=None):
-    """token gộp: mặc định trung tính → (gói phong cách nhanh) → token.json của hồ sơ (hoặc dựng từ cau-hinh.json cũ).
-    Hồ sơ đè gói: gu chủ kênh thắng gói chọn nhanh, trừ khi gói được chọn tường minh cho video này (goi=)."""
-    hs = ho_so or ho_so_hien_tai()
-    t = copy.deepcopy(TOKEN_MAC_DINH)
-    if hs:                         # 1.2.13: hồ sơ chưa đặt màu nhấn → mỗi kênh một màu riêng (trước: mọi kênh cùng vàng mặc định)
-        t["mau"]["nhan"] = BANG_NHAN[int(hashlib.sha1(hs.encode("utf-8")).hexdigest(), 16) % len(BANG_NHAN)]
-    tk_hs = {}
-    if hs:
-        p = os.path.join(CA_NHAN, hs, "token.json")
-        if os.path.exists(p):
-            tk_hs = doc(p, {})
-        else:
-            cfg = doc(os.path.join(CA_NHAN, hs, "cau-hinh.json"), {})
-            m, c, a = cfg.get("mau", {}), cfg.get("chu", {}), cfg.get("am_thanh", {})
-            tk_hs = {"mau": {k2: v for k2, v in (("nhan", m.get("nhan")), ("sang", m.get("chu_chinh")), ("toi", m.get("nen_card"))) if v},
-                     "chu": {"phu_de": {"font": c.get("phu_de")} if c.get("phu_de") else {},
-                             "tieu_de": {"font": c.get("title_to")} if c.get("title_to") else {}},
-                     "am": {k2: v for k2, v in (("giong", a.get("giong")), ("dich", a.get("dich_cuoi")), ("dinh", a.get("dinh_that"))) if v is not None}}
-    goi_id = goi or tk_hs.get("phong_cach_nhanh")
-    if goi_id:
-        g = doc(os.path.join(V2, "phong_cach", "goi", f"{goi_id}.json"), {})
-        if g.get("token"):                          # 1.2.15: gói nhanh giữ NHỊP/cấu trúc; màu + font không ghim — AI chọn theo video
-            g["token"] = {k: v for k, v in g["token"].items() if k not in ("mau", "chu")}
-        if goi:            # chọn tường minh cho video này → gói đè gu thường ngày, nhưng giữ luật cứng/cấm của hồ sơ
-            t = _tron(_tron(t, tk_hs), g.get("token", {}))
-            t["cam"] = sorted(set(tk_hs.get("cam", [])) | set(g.get("token", {}).get("cam", [])))
-            t["luat_cung"] = sorted(set(t.get("luat_cung", [])) | set(tk_hs.get("luat_cung", [])))
-            t["phong_cach_nhanh"] = goi_id
-            return t
-        t = _tron(t, g.get("token", {}))
-    t = _tron(t, tk_hs)
-    if hs and not t.get("mau", {}).get("nhan2"):          # 1.2.11: màu nhấn phụ + mức sáng tạo đặt trong Studio (cau-hinh.json)
-        cfg = doc(os.path.join(CA_NHAN, hs, "cau-hinh.json"), {}) or {}
-        if (cfg.get("mau") or {}).get("nhan2"):
-            t.setdefault("mau", {})["nhan2"] = cfg["mau"]["nhan2"]
-    if hs and not (t.get("bia") or {}).get("phong"):       # 1.2.12: gu bìa của khách (tu_dong | dung | khung_that) đặt trong hồ sơ
-        cfg = doc(os.path.join(CA_NHAN, hs, "cau-hinh.json"), {}) or {}
-        b = cfg.get("bia") if isinstance(cfg.get("bia"), dict) else {}
-        if b.get("phong"):
-            t.setdefault("bia", {})["phong"] = b["phong"]
-        if b.get("kieu_uu_tien") and not (t.get("bia") or {}).get("kieu_uu_tien"):
-            t.setdefault("bia", {})["kieu_uu_tien"] = b["kieu_uu_tien"]
-    if hs:                                                 # 1.2.15: mục người dùng KHOÁ trong tab Thương hiệu (cau-hinh.json "khoa")
-        cfg = doc(os.path.join(CA_NHAN, hs, "cau-hinh.json"), {}) or {}
-        khoa = [k for k in (cfg.get("khoa") or []) if isinstance(k, str)]
-        if khoa:
-            t["khoa"] = sorted(set(t.get("khoa") or []) | set(khoa))
-            c_ = cfg.get("chu") or {}
-            if "mau_nhan" in khoa and (cfg.get("mau") or {}).get("nhan"):
-                t.setdefault("mau", {})["nhan"] = cfg["mau"]["nhan"]
-            if "font_phu_de" in khoa and c_.get("phu_de"):
-                t.setdefault("chu", {}).setdefault("phu_de", {})["font"] = c_["phu_de"]
-            if "font_tieu_de" in khoa and c_.get("title_to"):
-                t.setdefault("chu", {}).setdefault("tieu_de", {})["font"] = c_["title_to"]
-    if "khong_den_trang" not in t.get("luat_cung", []):
-        t.setdefault("luat_cung", []).append("khong_den_trang")     # luật hệ: luôn bật
-    return t
-
-
-def khoa_phong_cach(tk):
-    """1.2.15: những mục phong cách NGƯỜI DÙNG tự khoá trong hồ sơ (token "khoa": ["mau_nhan", "font_phu_de", …]) — chỉ các mục này
-    AI không được đổi; còn lại mỗi video AI tự chọn (Studio là công cụ, không ôm gu đặt sẵn của ai)."""
-    return set((tk or {}).get("khoa") or [])
-
-
-def token_video(du_an, tk=None, kh=None):
-    """token của MỘT video = token hồ sơ (chụp lúc bat-dau) + phong cách AI chọn cho video này (ke-hoach.phong_cach_ai), trừ mục
-    người dùng đã khoá. Dùng chung cho dựng, bìa, chấm, CapCut để cả bộ cùng một màu/một font."""
-    if tk is None:
-        tk = (doc(os.path.join(du_an, "01-ho-so.json"), {}) or {}).get("token") or token()
-    kh = kh if kh is not None else (doc(os.path.join(du_an, "ke-hoach.json"), {}) or {})
-    ai = kh.get("phong_cach_ai") or {}
-    if not ai:
-        return tk
-    t = copy.deepcopy(tk)
-    khoa = khoa_phong_cach(t)
-    m = t.setdefault("mau", {})
-    for k_ai, k in (("mau_nhan", "nhan"), ("mau_nhan2", "nhan2"), ("mau_sang", "sang"), ("mau_toi", "toi")):
-        if ai.get(k_ai) and k_ai not in khoa:
-            m[k] = ai[k_ai]
-    c = t.setdefault("chu", {})
-    f = dict(ai.get("font") or {})
-    if f.get("tieu_de"):                      # 1.2.16: vai AI không ghi → theo font AI chọn (không rơi về font cài sẵn trong token)
-        f.setdefault("nhan", f["tieu_de"]); f.setdefault("phu", f["nhan"]); f.setdefault("script", f["phu"])
-    for vai, duong in (("phu_de", ("phu_de", "font")), ("tieu_de", ("tieu_de", "font")), ("nhan", ("nhan", "font")),
-                       ("phu", ("nhan", "font_phu")), ("script", ("script", "font"))):
-        if f.get(vai) and f"font_{vai}" not in khoa:
-            c.setdefault(duong[0], {})[duong[1]] = f[vai]
-    return t
-
-
-def kich_thuoc(tk_or_khung):
-    k = tk_or_khung.get("khung") if isinstance(tk_or_khung, dict) else tk_or_khung
-    return (1920, 1080) if k in ("16:9", "ngang") else (1080, 1920)
-
-
-def hex_rgb(h, a=None):
-    h = h.lstrip("#")
-    c = tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
-    return c + (a,) if a is not None else c
-
-
 # ───────── dự án
 def goc_du_an():
-    return os.path.expanduser(os.environ.get("STUDIO_DU_AN") or "~/Videos/studio-du-an")
+    """thư mục chứa mọi dự án — CÙNG nguồn với lõi 1.3 (v3/chung.duong("du_an"), studio/don_rac, server._thu_muc_du_an):
+    STUDIO_DU_AN (chạy thử) → cau-hinh.json {"v3": {"du_an": …}} → mặc định theo hệ: Mac ~/Movies/studio-du-an (CapCut Mac chỉ
+    đọc media trong ~/Movies), Windows ~/Videos/studio-du-an. 1.2.23 (D-14): trước đây cứng ~/Videos → dự án Mac nằm ngoài chỗ
+    CapCut đọc, dọn rác/gói chẩn đoán quét sai thư mục, ai đặt du_an sang ổ khác vẫn bị ghi vào ổ C:.
+    Đọc thẳng cau-hinh.json vì v2 không import được `chung` của v3 (trùng tên mô-đun)."""
+    p = (os.environ.get("STUDIO_DU_AN") or "").strip()
+    if p:
+        return os.path.expanduser(p)
+    tep = os.path.join(SKILL, "cau-hinh.json")
+    v = None
+    try:
+        with open(tep, encoding="utf-8-sig") as f:      # 1.2.23: nhận cả tệp có BOM (Notepad) — cùng cách đọc với v3/chung
+            cfg = json.load(f)
+        v3 = cfg.get("v3") if isinstance(cfg, dict) else None
+        v = v3.get("du_an") if isinstance(v3, dict) else None
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as ex:          # tệp hỏng/đang bị khoá → vẫn chạy bằng mặc định (giống v3), nhưng BÁO ra
+        print(f"⚠ Không đọc được {tep} ({type(ex).__name__}: {ex}) — dự án tạo ở thư mục mặc định của máy.", file=sys.stderr, flush=True)
+    if isinstance(v, str) and v.strip():
+        return os.path.expanduser(v.strip())
+    return os.path.expanduser("~/Movies/studio-du-an" if sys.platform == "darwin" else "~/Videos/studio-du-an")
 
 
-def ffprobe(p):
+# T2-13 (1.2.23): tệp "chỉ trên mây" (OneDrive / iCloud Drive / Google Drive cho máy tính) — mở ra là tải cả tệp, ffprobe chặn lâu / vô hạn.
+# Cùng cờ với v3/chung.tep_tren_may (v2 không import được chung của v3: trùng tên mô-đun).
+_THUOC_TINH_MAY = 0x00400000 | 0x00040000 | 0x00001000       # Windows RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
+_SF_DATALESS = 0x40000000                                     # macOS
+LOI_FFPROBE = {}                                              # đường → lý do tiếng Việt lần ffprobe hỏng gần nhất
+
+def duong_co_that(p):
+    """1.4.0: đường dẫn người dùng / AI đưa → đường CÓ THẬT trên đĩa | None. Thử nguyên dạng, NFC, NFD, rồi dò TỪNG thư mục một so theo
+    NFC — tên lưu bằng dấu tổ hợp (NFD: chép từ macOS, một số ổ ngoài / phần mềm) mà chuỗi nhận vào đã thành dấu liền (NFC), hoặc đường
+    trộn hai dạng (vd «Video thô» NFC nhưng «MÁY TÍNH 2» NFD). NTFS / APFS phân biệt hai dạng nên os.path.exists(bản NFC) = False."""
+    if not isinstance(p, str) or not p:
+        return None
+    for x in dict.fromkeys((p, unicodedata.normalize("NFC", p), unicodedata.normalize("NFD", p))):
+        if os.path.exists(x):
+            return x
+    try:
+        a = os.path.abspath(p)
+    except (TypeError, ValueError):
+        return None
+    goc, phan = a, []
+    while True:
+        cha, ten = os.path.split(goc)
+        if not ten:
+            break
+        phan.append(ten)
+        goc = cha
+    cur = goc
+    for ten in reversed(phan):
+        thu = os.path.join(cur, ten)
+        if os.path.exists(thu):
+            cur = thu
+            continue
+        k = unicodedata.normalize("NFC", ten).casefold()
+        try:
+            ds = os.listdir(cur)
+        except OSError:
+            return None
+        khop = [x for x in ds if unicodedata.normalize("NFC", x) == unicodedata.normalize("NFC", ten)] or \
+               [x for x in ds if unicodedata.normalize("NFC", x).casefold() == k]
+        if not khop:
+            return None
+        cur = os.path.join(cur, khop[0])
+    return cur if os.path.exists(cur) else None
+
+
+def tep_tren_may(p):
+    """→ (True, "") khi tệp có sẵn trên ổ máy; (False, lời tiếng Việt) khi không mở được hoặc là tệp CHỈ TRÊN MÂY chưa tải về."""
+    try:
+        st = os.stat(p)
+    except OSError as ex:
+        return False, f"không mở được tệp ({type(ex).__name__})"
+    if os.name == "nt" and getattr(st, "st_file_attributes", 0) & _THUOC_TINH_MAY:
+        return False, ("tệp đang ở OneDrive / ổ đám mây, CHƯA có trên máy — bấm chuột phải vào tệp → «Luôn giữ trên thiết bị này» "
+                       "rồi chờ tải xong, hoặc chép tệp vào một thư mục trên ổ máy")
+    if sys.platform == "darwin" and getattr(st, "st_flags", 0) & _SF_DATALESS:
+        return False, "tệp đang ở iCloud Drive, CHƯA tải về máy — bấm biểu tượng tải xuống trong Finder hoặc chép tệp vào ổ máy"
+    return True, ""
+
+
+def ly_do_ffprobe(p):
+    """lý do (tiếng Việt) lần ffprobe(p) gần nhất trả None trong tiến trình này | None"""
+    return LOI_FFPROBE.get(str(p))
+
+
+def ffprobe(p, timeout=None):
+    """→ {"duong","dai","w","h","fps","co_am"} | None khi không đọc được (lý do: ly_do_ffprobe(p)).
+    1.2.23 (T2-13): KHÔNG ném lỗi nữa (người gọi vẫn viết `C.ffprobe(x) or {}`) và có HẠN (mặc định 60 s; tệp > 1 GB: 120 s) — tệp chỉ trên
+    mây / ổ mạng / USB rút giữa chừng không còn treo lệnh hay làm sập cả lượt xuất CapCut."""
+    k = str(p or "")
+    try:
+        co = os.path.getsize(k)
+    except OSError as ex:
+        LOI_FFPROBE[k] = f"không đọc được tệp {os.path.basename(k) or k!r} ({type(ex).__name__})"
+        return None
+    co_san, ly_may = tep_tren_may(k)
+    han = float(timeout or (120 if co > (1 << 30) else 60))
     r = sh(["ffprobe", "-v", "error", "-show_entries",
             "format=duration:stream=codec_type,width,height,r_frame_rate,avg_frame_rate:stream_side_data=rotation:stream_tags=rotate",
-            "-of", "json", p])
-    j = json.loads(r.stdout)
+            "-of", "json", k], kiem=False, timeout=han)
+    if r.returncode:
+        if r.returncode == 124:
+            ly = f"ffprobe đọc {os.path.basename(k)} quá {int(han)} s mà chưa xong" + (f" — {ly_may}" if not co_san else
+                 " (ổ mạng / USB chậm hoặc vừa bị rút?) — chép tệp vào ổ máy rồi thử lại")
+        elif r.returncode == 127:
+            ly = "không chạy được ffprobe — cài lại ffmpeg (Bác sĩ Studio)"
+        else:
+            ly = (f"tệp {os.path.basename(k)} không đọc được như video (ffprobe mã {r.returncode}: {' '.join((r.stderr or '').split())[-200:]})"
+                  + (f" — {ly_may}" if not co_san else ""))
+        LOI_FFPROBE[k] = ly
+        return None
+    try:
+        j = json.loads(r.stdout or "")
+    except ValueError as ex:
+        LOI_FFPROBE[k] = f"ffprobe trả dữ liệu hỏng cho {os.path.basename(k)} ({type(ex).__name__})"
+        return None
+    LOI_FFPROBE.pop(k, None)
     v = next((s for s in j.get("streams", []) if s.get("codec_type") == "video"), {})
 
     def _fps(x):
@@ -358,29 +225,9 @@ def ffprobe(p):
     xoay.append(abs(int(float((v.get("tags") or {}).get("rotate", 0) or 0))))
     if any(x % 180 == 90 for x in xoay):                                             # 1.2.13: video xoay → khổ HIỂN THỊ
         w, h = h, w
-    return {"duong": p, "dai": float(j.get("format", {}).get("duration", 0)), "w": w, "h": h,
+    try:
+        dai = float((j.get("format") or {}).get("duration") or 0)
+    except (TypeError, ValueError):
+        dai = 0.0
+    return {"duong": p, "dai": dai, "w": w, "h": h,
             "fps": round(min(fps, 120.0), 3), "co_am": any(s.get("codec_type") == "audio" for s in j.get("streams", []))}
-
-
-# ───────── 1.2.13: độ dài khách yêu cầu
-def dai_muc_tieu(yeu_cau):
-    """lời yêu cầu → {giay, lo, hi, kieu} hoặc None. '30s', '30 giây', 'tầm 45s', '1 phút', '1p30', 'dưới 30s', 'tối đa 1 phút'.
-    'dưới / tối đa / không quá' → trần cứng; còn lại cho lệch 20% ngắn hơn, 12% (≥ 2 s) dài hơn."""
-    import re as _r
-    yc = (yeu_cau or "").lower()
-    m = _r.search(r"(\d{1,2})\s*(?:p|ph[uú]t)\s*(\d{1,2})\s*(?:s|gi[aâ]y)?\b", yc)
-    giay = int(m.group(1)) * 60 + int(m.group(2)) if m else None
-    if giay is None:
-        m = _r.search(r"(\d{1,3}(?:[.,]5)?)\s*(?:s|gi[aâ]y|giay|sec|seconds?)\b", yc)
-        if m:
-            giay = float(m.group(1).replace(",", "."))
-    if giay is None:
-        m = _r.search(r"(\d(?:[.,]5)?)\s*(?:ph[uú]t|phut|min)\b", yc)
-        if m:
-            giay = float(m.group(1).replace(",", ".")) * 60
-    if not giay or not (8 <= giay <= 600):
-        return None
-    tran = bool(_r.search(r"(dưới|duoi|tối đa|toi da|không quá|khong qua|max|ngắn hơn)\s*\d", yc))
-    lo = giay * (0.6 if tran else 0.8)
-    hi = giay if tran else giay + max(2.0, giay * 0.12)
-    return {"giay": giay, "lo": round(lo, 1), "hi": round(hi, 1), "kieu": "tran" if tran else "khoang"}

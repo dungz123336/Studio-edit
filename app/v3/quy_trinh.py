@@ -1,21 +1,20 @@
 # -*- coding: utf-8 -*-
-"""Điều phối một việc (dự án) từ đầu tới giao, hoặc chạy lại từng bước.
-
-chay(ten, buoc=None, log=chung.log) -> dict kết quả
-sua(ten, loi_nguoi_dung)            -> AI lượt 2 với lời sửa → dựng lại → giao
-Các bước: doc → cat → tom_tat → ai1 → chuan_hoa → dung → xem_lai → ai2 → kiem_ky_thuat → giao   (che_do "hoc": doc → bang_khung_day → tom_tat → hoc)
+"""CÁC BƯỚC của lõi v3 cho cầu nối (`cau_noi.py`): đọc → cắt → tóm tắt → chuẩn hoá + kiểm → dựng → xem lại + bìa.
+    cau_noi.lam_doc:  b_doc, b_cat, b_tom_tat        cau_noi.lam_tron: _chuan_hoa_kiem, b_dung, b_xem_lai
+E-17 (1.2.23): đã gỡ đường điều phối cũ chay/sua/tao/b_ai1/b_ai2/b_giao/b_hoc/_bao_cao/b_bang_khung_day/b_kiem_ky_thuat
+(không còn ai gọi; `claude -p` với acceptEdits + Bash không giới hạn, b_hoc ghi đè style-spec.json của hồ sơ) và nhánh alpha `tach_nen_som`
+(không ai đặt — cầu nối tự tách người theo lời ở _tach_nguoi_som). Chạy tay `python v3/quy_trinh.py` chỉ in hướng dẫn.
+E-17 (đợt 2, sua3-1): gỡ nốt b_chuan_hoa (+ _ghi_cho_ai/_go_cho_ai, import ai.dong_co) — Studio đi cau_noi → _chuan_hoa_kiem; b_chuan_hoa
+chỉ còn bộ thử gọi (v3/kiem_thu không vào gói) và gọi dong_co.luot_1 (`claude -p` acceptEdits + Bash) đã gỡ ở ai/dong_co.py.
 Mô-đun của người khác (doc/, dung/, bia/, kho/) import trong try/except — thiếu thì báo "mô-đun X chưa sẵn sàng".
 """
-import importlib, json, os, shutil, sys, threading, time, traceback
+import importlib, os, shutil, sys, types
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import chung
-from ai import dong_co, cong_thuc
+from ai import cong_thuc
 from nao import kiem as nao_kiem
-
-BUOC = ["doc", "cat", "tom_tat", "ai1", "chuan_hoa", "dung", "xem_lai", "ai2", "kiem_ky_thuat", "giao"]
-BUOC_HOC = ["doc", "bang_khung_day", "tom_tat", "hoc"]
 
 
 def _mo_dun(ten):
@@ -61,27 +60,42 @@ class _Ctx:
         return {k: m[k] for k in ("x", "y", "w", "h")} if m else None
 
 
-# ---------------------------------------------------------------- trạng thái việc
-def _viec(du_an):
-    return chung.doc_json(os.path.join(du_an, "viec.json")) or {}
-
-
-def _ghi_viec(du_an, **k):
-    v = _viec(du_an)
-    v.update(k)
-    v["cap_nhat"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    chung.ghi_json(os.path.join(du_an, "viec.json"), v)
-    return v
-
-
-def _trang_thai(du_an, s, buoc=None):
-    k = {"trang_thai": s}
-    if buoc is not None:
-        k["buoc_hien_tai"] = buoc
-    _ghi_viec(du_an, **k)
-
-
 # ---------------------------------------------------------------- bước ĐỌC
+def ngon_ngu_viec(nn):
+    """1.2.23 (F-15): ngôn ngữ của việc (viec.json `ngon_ngu`) → (mã yêu cầu, mã truyền Whisper). Thiếu = "vi" (anh quyết mặc định tiếng
+    Việt); "auto" → Whisper tự nhận (truyền None)."""
+    s = chung.NFC(str(nn or "")).strip().lower() or "vi"
+    return s, (None if s == "auto" else s)
+
+
+def nhan_loi(loi_m, du_an, am16, ngon_ngu=None, log=None):
+    """1.2.23 (F-15): gọi doc.loi.nhan(du_an, am16, ngon_ngu) theo ngôn ngữ của việc.
+    - Bộ nhớ đệm lời khoá theo CẢ ngôn ngữ: loi.json của lần trước nhận bằng ngôn ngữ khác (`ngon_ngu_yeu_cau`; tệp cũ ≤ 1.2.22 không có
+      khoá = đã ép "vi") → bỏ để nhận lại (nhan() chỉ so băm âm + model).
+    - Sau khi nhận: ghi `ngon_ngu_yeu_cau` vào loi.json; `ngon_ngu` = ngôn ngữ đã nhận (doc.loi ghi khi Whisper tự nhận; chưa có thì
+      ghi mã đã yêu cầu, "auto" mà doc.loi chưa ghi → null để AI biết là chưa rõ)."""
+    yc, truyen = ngon_ngu_viec(ngon_ngu)
+    p = os.path.join(du_an, "doc", "loi.json")
+    cu = chung.doc_json(p)
+    if isinstance(cu, dict) and cu and (cu.get("ngon_ngu_yeu_cau") or "vi") != yc:
+        try:
+            os.remove(p)
+            if log:
+                log(du_an, f"lời: loi.json cũ nhận theo `{cu.get('ngon_ngu_yeu_cau') or 'vi'}`, việc này `{yc}` → nhận lại")
+        except OSError as ex:
+            raise RuntimeError(f"không bỏ được loi.json cũ (ngôn ngữ `{cu.get('ngon_ngu_yeu_cau') or 'vi'}` ≠ `{yc}`): {ex}") from ex
+    ra = loi_m.nhan(du_an, am16, truyen)
+    p_ra = ra if isinstance(ra, str) and ra else p
+    lj = chung.doc_json(p_ra)
+    if isinstance(lj, dict):
+        doi = lj.get("ngon_ngu_yeu_cau") != yc or "ngon_ngu" not in lj
+        lj["ngon_ngu_yeu_cau"] = yc
+        lj.setdefault("ngon_ngu", truyen)
+        if doi:
+            chung.ghi_json(p_ra, lj)
+    return ra
+
+
 def b_doc(du_an, viec, log, bg):
     proxy = _can("doc.proxy")
     nguon = viec.get("nguon") or []
@@ -99,7 +113,7 @@ def b_doc(du_an, viec, log, bg):
             chung.ghi_json(os.path.join(du_an, "doc", "loi.json"), {"tu": [], "cau": [], "lang": [], "dem": [], "model": "khong"})
             return None
         with chung.DoThoiGian(du_an, "loi"):
-            return loi_m.nhan(du_an, am16)
+            return nhan_loi(loi_m, du_an, am16, viec.get("ngon_ngu"), log)
 
     def chay_mat():
         if mat_m is None:
@@ -141,22 +155,6 @@ def b_doc(du_an, viec, log, bg):
             kq["bia_uv"] = _BUV.quet(du_an, pr, log=lambda m: log(du_an, m))
     except Exception as ex:
         log(du_an, f"bìa ứng viên lỗi (bỏ qua): {ex}")
-    # alpha nền ưu tiên thấp (nếu có người, RAM trống > 3 GB) — chạy nền, huỷ được
-    mat = chung.doc_json(os.path.join(du_an, "doc", "mat.json")) or {}
-    alpha_m = _mo_dun("doc.alpha")
-    if alpha_m and mat.get("mat_tb") and (mat.get("nguoi_ti_le") or 0) >= 0.5 and chung.ram_trong_gb() > 3 and viec.get("che_do") != "hoc"             and viec.get("tach_nen_som"):           # 1.3: chỉ khi cần nền mới (cầu nối đã tự tách theo lời) — tách cả video tốn GPU/CPU nhiều phút
-        bg["huy_alpha"] = threading.Event()
-
-        def chay_alpha():
-            try:
-                with chung.DoThoiGian(du_an, "alpha"):
-                    bg["alpha"] = alpha_m.tao_ranh(du_an, pr, uu_tien_thap=True, huy=bg["huy_alpha"].is_set)
-            except Exception as ex:
-                log(du_an, f"alpha lỗi (bỏ qua): {ex}")
-        th = threading.Thread(target=chay_alpha, daemon=True, name="alpha")
-        bg["alpha_thread"] = th
-        th.start()
-        log(du_an, "alpha: chạy nền ưu tiên thấp")
     return kq
 
 
@@ -172,19 +170,6 @@ def b_bang_khung(du_an, viec, log, muc=None, ten="bang-khung"):
     except Exception as ex:
         log(du_an, f"khung tầng 2 lỗi (giữ bảng cũ): {ex}")
         return None
-
-
-def b_bang_khung_day(du_an, viec, log):
-    """bảng khung DÀY cho việc học: tầng 2 ở mức "day" → bang-khung-day.jpg (+ -2 …); thiếu số đo → 6×8 = 48 khung đều (ffmpeg + PIL)."""
-    m = b_bang_khung(du_an, viec, log, muc="day", ten="bang-khung-day")
-    if m and m.get("anh"):
-        return m["anh"][0]
-    with chung.DoThoiGian(du_an, "bang_khung_day"):
-        ng = (chung.doc_json(os.path.join(du_an, "doc", "nguon.json")) or {}).get("chinh") or {}
-        video = ng.get("proxy") or (viec.get("nguon") or [{}])[0].get("duong")
-        info = chung.ffprobe(video) or {}
-        dur = float(info.get("dur") or 0) or 1
-        return _bang_khung(video, dur, os.path.join(du_an, "doc", "bang-khung-day.jpg"), cot=6, hang=8, rong_o=240)
 
 
 def _bang_khung(video, dur, ra, cot=4, hang=2, rong_o=400, t_list=None):
@@ -209,7 +194,7 @@ def _bang_khung(video, dur, ra, cot=4, hang=2, rong_o=400, t_list=None):
     tam_anh = Image.new("RGB", (cot * w, hang * (h + 22)), (20, 20, 24))
     dr = ImageDraw.Draw(tam_anh)
     try:
-        f = ImageFont.truetype(os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "arial.ttf"), 16)
+        f = ImageFont.truetype(os.path.join(chung.duong("font_mac_dinh"), "BeVietnamPro-SemiBold.ttf"), 16)   # 1.2.22: font đi kèm có dấu Việt mọi hệ
     except Exception:
         f = ImageFont.load_default()
     for i, (t, p) in enumerate(anh):
@@ -223,19 +208,36 @@ def _bang_khung(video, dur, ra, cot=4, hang=2, rong_o=400, t_list=None):
 
 
 # ---------------------------------------------------------------- CẮT, TÓM TẮT
+def _cat_kenh(du_an, viec):
+    """mục `cat` của quyết định kênh (chỉ ĐỌC): ke-hoach.json (lần chuẩn hoá trước) → viec.json → <hồ sơ>/quyet-dinh.json → {}"""
+    for src in (chung.doc_json(os.path.join(du_an, "ke-hoach.json")), viec):
+        qd = src.get("quyet_dinh") if isinstance(src, dict) else None
+        if isinstance(qd, dict) and isinstance(qd.get("cat"), dict):
+            return qd["cat"]
+    hs = (viec or {}).get("ho_so") if isinstance(viec, dict) else None
+    if hs:
+        qd = chung.doc_json(os.path.join(chung.duong("ho_so"), str(hs), "quyet-dinh.json"))
+        if isinstance(qd, dict) and isinstance(qd.get("cat"), dict):
+            return qd["cat"]
+    return {}
+
+
 def _nhip_cat(du_an, viec):
-    """1.2.21 (4a): nhịp cắt do AI truyền — cong-thuc.json["nhip"] (hoặc cat_tu_dong.nhip) → quyet-dinh của kênh (ke-hoach / viec
-    quyet_dinh["cat"]["nhip"]) → None (máy đề xuất theo bảng "vua" nhưng ghi nhip_nguon="may_mac_dinh" để AI thấy và đổi)."""
-    ct = chung.doc_json(os.path.join(du_an, "cong-thuc.json")) or {}
-    n = ct.get("nhip") or ((ct.get("cat_tu_dong") or {}).get("nhip") if isinstance(ct.get("cat_tu_dong"), dict) else None)
-    if not n:
-        for src in (chung.doc_json(os.path.join(du_an, "ke-hoach.json")) or {}, viec or {}):
-            qd = src.get("quyet_dinh") or {}
-            n = (qd.get("cat") or {}).get("nhip") if isinstance(qd.get("cat"), dict) else None
-            if n:
-                break
-    n = str(n or "").lower()
-    return n if n in ("nhanh", "vua", "cham") else None
+    """nhịp cắt lặng cho doc.cat.de_xuat — LỰA CHỌN của AI/kênh, máy không có nhịp mặc định:
+    cong-thuc.json (cat_tu_dong số lang_toi_da+lang_giu → tên nhip) → quyết định kênh `cat` (số lang_toi_da+lang_giu → tên nhip; kèm
+    cat_dem/bo_lap/doan_toi_thieu) → None = CHƯA CHỌN: doc.cat không cắt, chỉ đo (1.2.23 F-13; trước ghi "bảng vua").
+    → tên (nhanh|vua|cham) | dict số (doc.cat._tham_so nhận) | None. Cùng dạng với ai/cong_thuc._nhip_so để bước trộn không tính lại thừa."""
+    ct = chung.doc_json(os.path.join(du_an, "cong-thuc.json"))
+    ct = ct if isinstance(ct, dict) else {}
+    ctd = ct.get("cat_tu_dong") if isinstance(ct.get("cat_tu_dong"), dict) else {}
+    ten_ai = str(ct.get("nhip") or ctd.get("nhip") or "").lower()
+    ten_ai = ten_ai if ten_ai in ("nhanh", "vua", "cham") else None
+    kenh = _cat_kenh(du_an, viec)
+    try:                                                   # một nguồn sự thật với bước chuẩn hoá (cong_thuc._nhip_so)
+        return cong_thuc._nhip_so(ctd, types.SimpleNamespace(tuy=lambda k: kenh if k == "cat" else None), ten_ai)
+    except Exception as ex:                                # dạng số sai (chuỗi, âm…) → không đoán: chưa chọn, bước trộn báo AI
+        chung.log(du_an, f"nhịp cắt: không đọc được số nhịp ({type(ex).__name__}: {ex}) — chưa cắt, chỉ đo")
+        return None
 
 
 def b_cat(du_an, viec, log, nhip=None):
@@ -284,6 +286,16 @@ def b_tom_tat(du_an, viec, log):
         return _tom_tat_du_phong(du_an, viec)
 
 
+def _lenh_tra_kho(loai="<loai>", nghia="<nghĩa>"):
+    """1.2.23 (K-12): lệnh tra kho cho AI = Python .venv của Studio + v2/st.py kho (kho.goi_video.lenh_tra_kho — một nguồn sự thật).
+    Trước: `python v3/kho/tim.py …` — macOS không có lệnh `python`, Windows `python` là lối tắt Store / Python khác thiếu thư viện."""
+    try:
+        from kho import goi_video as _GV
+        return _GV.lenh_tra_kho(loai, nghia)
+    except Exception:                                      # dự phòng (gói kho lỗi nạp): cùng dạng lệnh, Python của tiến trình này
+        return f'"{sys.executable}" v2/st.py kho {loai} "{nghia}"'
+
+
 def _tom_tat_du_phong(du_an, viec):
     loi = chung.doc_json(os.path.join(du_an, "doc", "loi.json")) or {}
     mat = chung.doc_json(os.path.join(du_an, "doc", "mat.json")) or {}
@@ -292,8 +304,12 @@ def _tom_tat_du_phong(du_an, viec):
     d = [f"# Tóm tắt (dự phòng) — {viec.get('ten')}", ""]
     d.append("## Nguồn")
     for i, n in enumerate(viec.get("nguon") or []):
-        info = chung.ffprobe(n.get("duong")) or {}
-        d.append(f"- src {i} ({n.get('vai', 'chinh')}): {os.path.basename(n.get('duong', ''))}, {info.get('dur', 0):.1f} s, {info.get('w')}×{info.get('h')}, {'có' if info.get('co_am') else 'không'} tiếng")
+        info = chung.ffprobe(n.get("duong"))
+        if not info:                                        # T2-13: nói rõ vì sao không đọc được (tệp chỉ trên mây, hết giờ, hỏng…)
+            ly = (chung.ly_do_ffprobe(n.get("duong")) if hasattr(chung, "ly_do_ffprobe") else None) or "không đọc được tệp"
+            d.append(f"- src {i} ({n.get('vai', 'chinh')}): {os.path.basename(n.get('duong') or '')} — KHÔNG ĐỌC ĐƯỢC: {ly}")
+            continue
+        d.append(f"- src {i} ({n.get('vai', 'chinh')}): {os.path.basename(n.get('duong') or '')}, {float(info.get('dur') or 0):.1f} s, {info.get('w')}×{info.get('h')}, {'có' if info.get('co_am') else 'không'} tiếng")
     d += ["", f"## Lời theo giây thành phẩm (đề xuất cắt giữ {len(giu)} đoạn, {cat.get('dur_sau', 0)} s)"]
     cau = loi.get("cau") or []
     if cau:
@@ -316,14 +332,17 @@ def _tom_tat_du_phong(du_an, viec):
         d += ["", "## Cảnh"] + [f"- [{c['a']:.1f}–{c['b']:.1f}] {c.get('kieu')} sáng {c.get('sang', 0):.2f}" for c in canh["canh"][:30]]
         if canh.get("mau_chu_dao"):
             d.append("- màu chủ đạo: " + ", ".join(canh["mau_chu_dao"]))
-    d += ["", "## Gợi ý kho"]
+    # E-18 (1.2.23): KHÔNG truy vấn kho bằng chuỗi mang gu của máy (bản cũ in top-5 nhạc/SFX theo câu truy vấn cố định) — chỉ in SỐ LƯỢNG
+    # tài nguyên theo loại (dữ liệu);
+    # chọn gì, tra nghĩa gì là việc của AI / kênh.
+    d += ["", f"## Kho (số tài nguyên theo loại — tự tra theo nghĩa của bạn: `{_lenh_tra_kho()}`)"]
     try:
         from kho import tim
-        for loai, q in (("nhac", viec.get("yeu_cau") or "nhạc nền nhẹ"), ("sfx", "whoosh pop ding")):
-            ds = tim.tim(loai=loai, nghia=q, n=5)
-            d.append(f"- {loai}: " + (", ".join(m["id"] for m in ds) if ds else "(kho trống)"))
-    except Exception:
-        d.append("- (mô-đun kho chưa sẵn sàng — ghi nhạc/sfx theo nghĩa)")
+        tl = (tim.thong_ke() or {}).get("theo_loai") or {}
+        dem = {k: (len(v) if isinstance(v, (list, tuple, set, dict)) else v) for k, v in tl.items()}
+        d.append("- " + (", ".join(f"{k}: {v}" for k, v in dem.items()) if dem else "kho trống"))
+    except Exception as ex:
+        d.append(f"- (không đọc được kho: {type(ex).__name__}: {str(ex)[:120]} — vẫn ghi nhạc/sfx theo nghĩa, máy tra lúc dựng)")
     p = os.path.join(du_an, "doc", "tom-tat.md")
     with open(p, "w", encoding="utf-8") as f:
         f.write("\n".join(d)[:6000])
@@ -331,11 +350,6 @@ def _tom_tat_du_phong(du_an, viec):
 
 
 # ---------------------------------------------------------------- AI, CHUẨN HOÁ
-def b_ai1(du_an, viec, log):
-    with chung.DoThoiGian(du_an, "ai1"):
-        return dong_co.luot_1(du_an)
-
-
 def _chuan_hoa_kiem(du_an, ct_path, log):
     kh, loi = cong_thuc.chuan_hoa(du_an, ct_path)
     kq = nao_kiem.kiem(du_an, kh)
@@ -345,37 +359,11 @@ def _chuan_hoa_kiem(du_an, ct_path, log):
     return kh, kq, chan
 
 
-def b_chuan_hoa(du_an, viec, log, bg=None, ct_path=None, goi_lai=True):
-    with chung.DoThoiGian(du_an, "chuan_hoa"):
-        ct_path = ct_path or os.path.join(du_an, "cong-thuc.json")
-        if not os.path.isfile(ct_path):
-            raise RuntimeError("chưa có cong-thuc.json — chạy bước ai1 trước")
-        kh, kq, chan = _chuan_hoa_kiem(du_an, ct_path, log)
-        if chan and goi_lai and viec.get("che_do") != "thu":
-            log(du_an, f"máy chặn {len(chan)} lỗi → gọi lại AI một lần")
-            try:
-                with chung.DoThoiGian(du_an, "ai1-sua"):
-                    dong_co.luot_1(du_an, loi=kq)
-                kh, kq, chan = _chuan_hoa_kiem(du_an, ct_path, log)
-            except RuntimeError as ex:
-                log(du_an, f"gọi lại AI thất bại: {ex} — dựng với công thức hiện có")
-        if chan:
-            log(du_an, "vẫn còn lỗi chặn: " + "; ".join(f"{l['id']}@{l.get('lop')}" for l in chan[:8]) + " — ghi vào báo cáo, vẫn dựng")
-        # huỷ alpha nền nếu công thức không cần
-        if bg and bg.get("huy_alpha") and not kh.get("can_alpha"):
-            bg["huy_alpha"].set()
-            log(du_an, "alpha: công thức không dùng nen_moi/bìa người → huỷ")
-        return kh
-
-
 # ---------------------------------------------------------------- DỰNG, XEM LẠI, BÌA
 def b_dung(du_an, viec, log, bg=None):
     kh = chung.doc_json(os.path.join(du_an, "ke-hoach.json"))
     if not kh:
         raise RuntimeError("chưa có ke-hoach.json — chạy bước chuan_hoa trước")
-    if bg and kh.get("can_alpha") and bg.get("alpha_thread") and bg["alpha_thread"].is_alive():
-        log(du_an, "đợi alpha nền xong…")
-        bg["alpha_thread"].join()
     d = _can("dung.dung")
     with chung.DoThoiGian(du_an, "dung"):
         kq = d.dung(du_an, kh)
@@ -431,8 +419,22 @@ def _ghi_loi_bia(du_an, loi, log):
 
 def _ve_bia(du_an, kh, log):
     """1.2.21: KHÔNG còn bìa mặc định / bìa dự phòng của máy (gu nhà phát hành). AI phải ghi bia.thiet_ke (hoặc bia.phuong_an[]);
-    thiếu → lỗi thieu_truong trả AI (kiem.json), trả []. Số bìa = số phương án AI ghi (bia.bia của A3)."""
+    thiếu → lỗi thieu_truong trả AI (kiem.json), trả []. Số bìa = số phương án AI ghi (bia.bia của A3).
+    1.2.23 (F-06): AI ghi bỏ bìa (`bia: null` / `bia: {"bo": true}` → ke-hoach.bia.bo) → KHÔNG vẽ, KHÔNG báo thieu_truong, không tách
+    người cho bìa; gỡ lỗi bìa cũ trong kiem.json và bìa của lần dựng trước (không giao nhầm bìa cũ)."""
     bia = kh.get("bia") or {}
+    if isinstance(bia, dict) and bia.get("bo") is True:
+        _ghi_loi_bia(du_an, [], log)                       # chỉ gỡ lỗi bìa cũ (lop == "bia")
+        import glob as _glob
+        bo = 0
+        for p_ in _glob.glob(os.path.join(_glob.escape(os.path.join(du_an, "dung")), "bia-*")):
+            try:
+                os.remove(p_)
+                bo += 1
+            except OSError as ex:
+                log(du_an, f"bìa: không xoá được bìa cũ {os.path.basename(p_)} ({ex}) — xoá tay trước khi giao")
+        log(du_an, "bìa: công thức ghi bỏ bìa — không vẽ bìa" + (f" (gỡ {bo} tệp bìa của lần dựng trước)" if bo else ""))
+        return []
     spec = dict(bia)
     pa = [p_ for p_ in (spec.get("phuong_an") or []) if isinstance(p_, dict) and p_.get("thiet_ke")]
     if not spec.get("thiet_ke") and not pa:
@@ -483,240 +485,7 @@ def _thieu_truong_cua(ex):
     return [x for x in l if isinstance(x, dict)] or None
 
 
-# ---------------------------------------------------------------- AI LƯỢT 2
-def b_ai2(du_an, viec, log, bg=None, sua_them=None):
-    """lượt 2: duyệt hoặc sửa (tối đa 1 lần dựng lại). Chế độ nhanh → tự duyệt bìa 1."""
-    if viec.get("che_do") == "nhanh" and not sua_them:
-        chung.ghi_json(os.path.join(du_an, "duyet.json"), {"duyet": True, "bia": 1, "nhan_xet": "chế độ Nhanh: tự duyệt", "tu_dong": True})
-        log(du_an, "chế độ Nhanh → bỏ lượt 2, tự duyệt bìa 1")
-        return {"duyet": True, "bia": 1}
-    with chung.DoThoiGian(du_an, "ai2" + ("-sua" if sua_them else "")):
-        kq = dong_co.luot_2(du_an, sua_them=sua_them)
-    if kq.get("duyet") is None:
-        log(du_an, f"lượt 2 không có kết quả ({kq.get('loi')}) → giữ bản hiện tại, bìa 1")
-        chung.ghi_json(os.path.join(du_an, "duyet.json"), {"duyet": True, "bia": 1, "nhan_xet": kq.get("loi") or "", "tu_dong": True})
-        return {"duyet": True, "bia": 1}
-    if kq["duyet"]:
-        log(du_an, f"AI duyệt, chọn bìa {kq['bia']}: {kq.get('nhan_xet', '')}")
-        return kq
-    log(du_an, f"AI sửa (cong-thuc.v2.json), bìa {kq['bia']}: {kq.get('nhan_xet', '')}")
-    b_chuan_hoa(du_an, viec, log, bg, ct_path=kq["cong_thuc"], goi_lai=False)
-    b_dung(du_an, viec, log, bg)
-    b_xem_lai(du_an, viec, log)
-    return kq
-
-
-def b_kiem_ky_thuat(du_an, viec, log):
-    video = _video(du_an)
-    if not video:
-        raise RuntimeError("chưa có video để kiểm kỹ thuật")
-    with chung.DoThoiGian(du_an, "kiem_ky_thuat"):
-        kt = nao_kiem.kiem_ky_thuat(video)
-        nao_kiem.ghi_ky_thuat(du_an, kt)
-    log(du_an, f"kỹ thuật: LUFS {kt.get('lufs')}, peak {kt.get('peak')}, đen {len(kt['khung_den'])}, đứng {len(kt['dong_bang'])}")
-    return kt
-
-
-# ---------------------------------------------------------------- GIAO
-def _bao_cao(du_an, viec):
-    ten = viec.get("ten") or os.path.basename(du_an)
-    tg = chung.doc_json(os.path.join(du_an, "nhat-ky-thoi-gian.json"), []) or []
-    kiem = chung.doc_json(os.path.join(du_an, "kiem.json")) or {}
-    kh = chung.doc_json(os.path.join(du_an, "ke-hoach.json")) or {}
-    duyet = chung.doc_json(os.path.join(du_an, "duyet.json")) or {}
-    cp = dong_co.chi_phi(du_an)
-    d = [f"# Báo cáo — {ten}", "", f"- Hồ sơ: {viec.get('ho_so') or '(không)'} · chế độ: {viec.get('che_do')} · khung {kh.get('khung')} · {kh.get('dur', 0)} s · {len(kh.get('lop') or [])} lớp", ""]
-    d += ["## Thời gian từng bước", "", "| bước | giây | lần |", "|---|---:|---:|"]
-    gop = {}
-    for m in tg:
-        g = gop.setdefault(m["buoc"], [0.0, 0])
-        g[0] += m["giay"]; g[1] += 1
-    tong = sum(v[0] for v in gop.values())
-    for b, (g, n) in gop.items():
-        d.append(f"| {b} | {g:.1f} | {n} |")
-    d.append(f"| **tổng** | **{tong:.1f}** | |")
-    d += ["", "## Chi phí AI", "", f"- {cp['so_lan']} lần gọi · {cp['giay']} s · ${cp['usd']:.3f}"]
-    for m in cp["muc"]:
-        d.append(f"  - {m.get('buoc')}: ${m.get('usd') or 0:.3f}, {m.get('giay')} s" + (f" — {m.get('loi')}" if m.get("loi") else ""))
-    d += ["", "## Lỗi / máy sửa", ""]
-    loi = kiem.get("loi") or []
-    d.append(f"- Lỗi chặn còn lại: {len(loi)}")
-    d += [f"  - [{l.get('id')}] {l.get('lop')}: {l.get('mo_ta')}" for l in loi[:30]]
-    ms = kiem.get("may_sua") or []
-    d.append(f"- Máy tự sửa số: {len(ms)}")
-    d += [f"  - {m.get('lop')}: {m.get('mo_ta')}" for m in ms[:30]]
-    cb = kiem.get("canh_bao") or []
-    if cb:
-        d.append(f"- Cảnh báo (gu/kỹ thuật): {len(cb)}")
-        d += [f"  - [{c.get('id')}] {c.get('lop', '')}: {c.get('mo_ta')}" for c in cb[:30]]
-    kt = kiem.get("ky_thuat") or {}
-    if kt:
-        d += ["", "## Kỹ thuật", "", f"- LUFS {kt.get('lufs')} · true peak {kt.get('peak')} dBTP · LRA {kt.get('lra')} · đoạn đen {kt.get('khung_den')} · đứng hình {kt.get('dong_bang')}"]
-    tk = kh.get("tra_kho") or []
-    if tk:
-        d += ["", "## Kho đã tra theo nghĩa", ""] + [f"- {t.get('lop')}: “{t.get('nghia')}” → {t.get('id')}" for t in tk]
-    d += ["", "## Ghi chú của AI", "", f"- Lượt 1: {kh.get('ghi_chu') or '(không)'}", f"- Lượt 2: {'duyệt' if duyet.get('duyet') else 'sửa'} · bìa {duyet.get('bia', 1)} · {duyet.get('nhan_xet') or ''}"]
-    sua = viec.get("sua") or []
-    if sua:
-        d += ["", "## Lời sửa của người dùng", ""] + [f"- {s.get('luc', '')}: {s.get('loi')}" for s in sua]
-    os.makedirs(os.path.join(du_an, "giao"), exist_ok=True)
-    p = os.path.join(du_an, "giao", "bao-cao.md")
-    with open(p, "w", encoding="utf-8") as f:
-        f.write("\n".join(d))
-    return p
-
-
-def b_giao(du_an, viec, log):
-    with chung.DoThoiGian(du_an, "giao"):
-        video = _video(du_an)
-        if not video:
-            raise RuntimeError("chưa có video để giao")
-        ten = viec.get("ten") or os.path.basename(du_an)
-        giao = os.path.join(du_an, "giao")
-        os.makedirs(giao, exist_ok=True)
-        ra_v = video                                       # 1.2.21 (1h): không chép thêm giao/<tên>.mp4 — trỏ thẳng dung/thanh-pham.mp4
-        open(os.path.join(giao, ".du-an"), "w", encoding="utf-8").write(os.path.abspath(du_an))
-        duyet = chung.doc_json(os.path.join(du_an, "duyet.json")) or {}
-        b = int(duyet.get("bia") or 1)
-        bia = os.path.join(du_an, "dung", f"bia-{b}.png")
-        ra_b = None
-        if os.path.isfile(bia):
-            ra_b = os.path.join(giao, f"{ten}-bia.png")
-            shutil.copy2(bia, ra_b)
-        bc = _bao_cao(du_an, viec)
-        _ghi_viec(du_an, giao={"video": ra_v, "bia": ra_b, "bao_cao": bc, "luc": time.strftime("%Y-%m-%d %H:%M:%S")})
-        log(du_an, f"giao: {ra_v}")
-        return {"video": ra_v, "bia": ra_b, "bao_cao": bc}
-
-
-# ---------------------------------------------------------------- HỌC
-def b_hoc(du_an, viec, log):
-    with chung.DoThoiGian(du_an, "hoc"):
-        p = dong_co.hoc(du_an, viec.get("ho_so"))
-    hs = viec.get("ho_so")
-    if hs:
-        tm = os.path.join(chung.duong("ho_so"), hs)
-        os.makedirs(os.path.join(tm, "hoc"), exist_ok=True)
-        shutil.copy2(p, os.path.join(tm, "style-spec.json"))
-        shutil.copy2(p, os.path.join(tm, "hoc", f"{viec.get('ten')}-style-spec.json"))
-        for f in ("bang-khung-day.jpg", "bang-khung.jpg"):
-            src = os.path.join(du_an, "doc", f)
-            if os.path.isfile(src):
-                shutil.copy2(src, os.path.join(tm, "hoc", f"{viec.get('ten')}-{f}"))
-        log(du_an, f"đã lưu style-spec.json vào hồ sơ {hs}")
-    return p
-
-
-# ---------------------------------------------------------------- điều phối
-def chay(ten, buoc=None, log=chung.log):
-    """chạy toàn bộ (buoc=None) hoặc một bước. Trả {"ok", "buoc", "ket_qua"|"loi"}."""
-    du_an = chung.du_an_duong(ten)
-    viec = _viec(du_an)
-    if not viec:
-        return {"ok": False, "loi": f"không có việc {ten}"}
-    hoc = viec.get("che_do") == "hoc"
-    ds = BUOC_HOC if hoc else BUOC
-    if buoc:
-        if buoc not in ds and buoc not in ("bia", "sua"):
-            return {"ok": False, "loi": f"bước `{buoc}` không có (có: {', '.join(ds)})"}
-        ds = [buoc]
-    bg = {}
-    kq = {}
-    t_bat_dau = time.time()
-    _trang_thai(du_an, "dang_chay", ds[0])
-    log(du_an, f"═══ bắt đầu {ten} ({'học' if hoc else viec.get('che_do', 'ky')}): {' → '.join(ds)}")
-    try:
-        for b in ds:
-            _trang_thai(du_an, "dang_chay", b)
-            if b == "doc":
-                kq[b] = b_doc(du_an, viec, log, bg)
-            elif b == "bang_khung_day":
-                kq[b] = b_bang_khung_day(du_an, viec, log)
-            elif b == "cat":
-                kq[b] = b_cat(du_an, viec, log)
-            elif b == "tom_tat":
-                kq[b] = b_tom_tat(du_an, viec, log)
-            elif b == "ai1":
-                kq[b] = b_ai1(du_an, viec, log)
-            elif b == "chuan_hoa":
-                kq[b] = b_chuan_hoa(du_an, viec, log, bg)
-            elif b == "dung":
-                kq[b] = b_dung(du_an, viec, log, bg)
-            elif b in ("xem_lai", "bia"):
-                kq[b] = b_xem_lai(du_an, viec, log)
-            elif b == "ai2":
-                kq[b] = b_ai2(du_an, viec, log, bg)
-            elif b == "kiem_ky_thuat":
-                kq[b] = b_kiem_ky_thuat(du_an, viec, log)
-            elif b == "giao":
-                kq[b] = b_giao(du_an, viec, log)
-            elif b == "hoc":
-                kq[b] = b_hoc(du_an, viec, log)
-        if bg.get("huy_alpha"):
-            bg["huy_alpha"].set()
-        tong = time.time() - t_bat_dau
-        _trang_thai(du_an, "xong", None)
-        log(du_an, f"═══ xong {ten} sau {tong:.0f}s")
-        return {"ok": True, "buoc": ds, "ket_qua": {k: (v if isinstance(v, (str, dict, list, int, float)) or v is None else str(v)) for k, v in kq.items()}, "giay": round(tong, 1)}
-    except Exception as ex:
-        if bg.get("huy_alpha"):
-            bg["huy_alpha"].set()
-        tb = traceback.format_exc(limit=4)
-        msg = f"{type(ex).__name__}: {ex}"
-        log(du_an, f"✖ lỗi ở bước {viec.get('buoc_hien_tai') or '?'}: {msg}")
-        log(du_an, tb.strip().splitlines()[-1] if tb else "")
-        _ghi_viec(du_an, trang_thai="loi", loi=msg, loi_chi_tiet=tb[-2000:])
-        return {"ok": False, "buoc": ds, "loi": msg}
-
-
-def sua(ten, loi_nguoi_dung, log=chung.log):
-    """lời sửa của người dùng → AI lượt 2 (sửa) → dựng lại → kiểm kỹ thuật → giao."""
-    du_an = chung.du_an_duong(ten)
-    viec = _viec(du_an)
-    if not viec:
-        return {"ok": False, "loi": f"không có việc {ten}"}
-    ds = list(viec.get("sua") or [])
-    ds.append({"loi": loi_nguoi_dung, "luc": time.strftime("%Y-%m-%d %H:%M:%S")})
-    viec = _ghi_viec(du_an, sua=ds, trang_thai="dang_chay", buoc_hien_tai="ai2-sua")
-    log(du_an, f"═══ sửa thêm: {loi_nguoi_dung}")
-    try:
-        if not os.path.isfile(os.path.join(du_an, "ke-hoach.json")):
-            raise RuntimeError("việc chưa dựng xong lần nào — chạy toàn bộ trước")
-        kq = b_ai2(du_an, viec, log, None, sua_them=loi_nguoi_dung)
-        _trang_thai(du_an, "dang_chay", "kiem_ky_thuat")
-        b_kiem_ky_thuat(du_an, viec, log)
-        _trang_thai(du_an, "dang_chay", "giao")
-        g = b_giao(du_an, viec, log)
-        _trang_thai(du_an, "xong", None)
-        log(du_an, "═══ sửa xong")
-        return {"ok": True, "duyet": kq, "giao": g}
-    except Exception as ex:
-        msg = f"{type(ex).__name__}: {ex}"
-        log(du_an, f"✖ sửa lỗi: {msg}")
-        _ghi_viec(du_an, trang_thai="loi", loi=msg)
-        return {"ok": False, "loi": msg}
-
-
-def tao(nguon, yeu_cau="", ho_so="", che_do="ky", khung=None, fps=None, ten=None):
-    """tạo thư mục việc + viec.json. nguon: [đường dẫn] hoặc [{"duong","vai"}]. Trả tên việc."""
-    cfg = chung.cau_hinh()
-    ds = []
-    for i, n in enumerate(nguon or []):
-        if isinstance(n, dict):
-            ds.append({"duong": os.path.abspath(n["duong"]), "vai": n.get("vai") or ("chinh" if i == 0 else "phu")})
-        else:
-            ds.append({"duong": os.path.abspath(str(n)), "vai": "chinh" if i == 0 else "phu"})
-    goc = chung.slug(os.path.splitext(os.path.basename(ds[0]["duong"]))[0] if ds else (yeu_cau or "viec"), 28)
-    ten = ten or f"{time.strftime('%Y%m%d-%H%M%S')}-{goc}"
-    du_an = chung.du_an_duong(ten)
-    os.makedirs(os.path.join(du_an, "doc"), exist_ok=True)
-    v = {"ten": ten, "ho_so": ho_so or "", "nguon": ds, "yeu_cau": yeu_cau or "", "khung": khung or cfg.get("khung_mac_dinh") or [1080, 1920],
-         "fps": fps or cfg.get("fps_mac_dinh") or 30, "che_do": che_do if che_do in ("nhanh", "ky", "hoc") else "ky", "trang_thai": "moi",
-         "tao_luc": time.strftime("%Y-%m-%d %H:%M:%S")}
-    chung.ghi_json(os.path.join(du_an, "viec.json"), v)
-    return ten
-
-
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        print(json.dumps(chay(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None), ensure_ascii=False, indent=1))
+    print("v3/quy_trinh.py chỉ chứa các BƯỚC cho cầu nối (1.2.23 đã gỡ bộ điều phối cũ `python v3/quy_trinh.py <việc>`).\n"
+          "Dùng: python v2/st.py nhanh doc … rồi nhanh tron … (Studio gọi v3/cau_noi.py).")
+    sys.exit(2)

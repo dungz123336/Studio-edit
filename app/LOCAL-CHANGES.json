@@ -1,29 +1,450 @@
 {
-  "version": "1.2.21",
+  "version": "1.4.2",
+  "received_date": "2026-12-01",
+  "source_archive_sha256": "8ed3fda16867edc9bd46064753031e2b3d0f19903d6f705899fe15ad1dc7e487",
   "files": {
+    "dao-dien/references/01-nap-bo-nao.md": {
+      "original_sha256": "fe83740fc8f34ee3b16fe1c4c2c2d575c75818f3c51a40b16640417daa5044af",
+      "local_sha256": "210b6cf9ee928e4f2fbb4d1ad46a7e5218139b2f372145399a62d40cf9113167",
+      "reason": "repository customization"
+    },
     "scripts/ban_quyen.py": {
-      "original_sha256": "e880647d7fff5b3ff767542acfffc8e7895927a940bc0b808203d3b378e5a436",
-      "local_sha256": "4df6c49f45e1f83877e973f7e17f3af70930b93ad51dfd4d070394db6a5ac029"
+      "original_sha256": "161661f2b0870873dd88a6d1c0350c32ced1c3197ea106b1d0242784be8c5fbd",
+      "local_sha256": "4df6c49f45e1f83877e973f7e17f3af70930b93ad51dfd4d070394db6a5ac029",
+      "reason": "repository customization"
     },
-    "scripts/nao.py": {
-      "original_sha256": "c47ad6af01aba0eab22a050cd97910ec65182099e7bc6ed08e8d0839af56d858",
-      "local_sha256": "38c42920566b3d575ccb0042497338f88e63cf8006bc7f56117ba3c25c6be1a6"
+    "scripts/cai_dat.py": {
+      "original_sha256": "4a9e2a7b58e0db635204de81b956be25db804a65b52254a95a6e0c46f4bbf4c2",
+      "local_sha256": "7ae4cb473ce19c46bb3d9b3c9a22f986955f21b80cf811b588e4c221734e254f",
+      "reason": "repository customization"
     },
-    "studio/web/app.js": {
-      "original_sha256": "5a71a85385ca4303efce312f0e8cb49735d4193651e6ce9459bb0709b23323b8",
-      "local_sha256": "8d9998a429a63f95e6454ee25ddc7961675865c45d06e6b2f785de0b0f9f7b80"
+    "scripts/nen_tang.py": {
+      "original_sha256": "35c56591ea3917d3a526823c97d5f15c94636f0dfca85c6bd2b9b11d714ea114",
+      "local_sha256": "f0298dfc57c6259955fd82b70f87e942f52add52983165521c8b1841ced8eebb",
+      "reason": "repository customization"
     },
-    "studio/web/style.css": {
-      "original_sha256": "fd7a31f5679d3dee8d70fdda4cae56f9603b4c07874cf04e0091e68e39ddc009",
-      "local_sha256": "96e86dbee83f150ca7fb7f3f6e13ec8456c41d6fc76a67b915b3bfb7b68b8cad"
-    },
-    "studio/server.py": {
-      "original_sha256": "f2f80e10e3101b884dad0159f2e5c104685e0bf7de54a13f5a884c5d2e0561a9",
-      "local_sha256": "800bb8757936828b01f06c1bf4aca847b4cb53dc307252aa5c36045c0f946288"
+    "studio/bac_si.py": {
+      "original_sha256": "683576c2635c47f54a12a5ffc7102f1b0d63d40edacbe707d1f5e600ac9155fb",
+      "local_sha256": "ad6fbf68a75f7bca08abc963a0ba366f20bb31e4782818bd4e963c434cd685c8",
+      "reason": "repository customization"
     },
     "studio/dong_co.py": {
-      "original_sha256": "dcfc29e7d9ff21aa2a0571407b681a4d7a47efc8ac269992059259d5785299e3",
-      "local_sha256": "1c65ba594686a233bc29d43b0acb3156602e694c0727e01d06cec16307057026"
+      "original_sha256": "05b6fb9481688896e430fdc6eebde2dad452e33ec27d2a6c1a8e8440a43e7c8a",
+      "local_sha256": "8df5e6648a9c354a24741fcb515d09e11c6fbb9560bd0123339127c9c1a4ff53",
+      "reason": "repository customization"
+    },
+    "studio/du_lieu.py": {
+      "original_sha256": "51ad90f30304d2b7d7537ab6806dd9af0edb591629f26cc916a43603a19e51ff",
+      "local_sha256": "f29c93031603cc0e1c08f22dc7c607f5248e92953eae1ca7e0aab80791082008",
+      "reason": "repository customization"
+    },
+    "studio/mo.py": {
+      "original_sha256": "02a4a070848c0517f6303379b397c54a90d1eb1ef4277da4b38ee804ddf37dc5",
+      "local_sha256": "b14e06738574d67de5c5533df2ceb85bad08811db8a78770741261097389dccb",
+      "reason": "repository customization"
+    },
+    "studio/server.py": {
+      "original_sha256": "76008a55d6c7daeb3c00aeec73579bea5921b336c7e97a1cf293c30f844300bc",
+      "local_sha256": "2e26ca61ba6a514b64caefb1a288fca8b6976a215fdd4bc7d204addeb9184bb8",
+      "reason": "repository customization"
+    },
+    "studio/sua_venv.py": {
+      "original_sha256": "939a28e265bcb49bcb08e382213def4c5aa9637250ac214729b98f4960859af6",
+      "local_sha256": "b6b024f3c55ea67e6057c93e4075b7d4765df7094cf5c0f5fc095c367859cd83",
+      "reason": "repository customization"
+    },
+    "studio/web/app.js": {
+      "original_sha256": "01bf5972f0db89552fe80e7f1b6cf0b8189639d8c47c95caa625495b1e46ec0e",
+      "local_sha256": "7e7497cd48665b7025b975e64c3c3b102c43940baef6c736d171595909167f1b",
+      "reason": "repository customization"
+    },
+    "studio/web/phong-chu/OFL-barlowcondensed.txt": {
+      "original_sha256": "a626f270413f4a7258a88a9ee4d1d86913ac5a758e6de0cc4807f8f1a1dc54b8",
+      "local_sha256": "6c31bf3e9e0d4ecc444235e63e3722597736f6872bcb445b30cd8b984896fd06",
+      "reason": "repository customization"
+    },
+    "tai-nguyen/GIAY-PHEP.md": {
+      "original_sha256": "ad825397ecb5ebe6ced44e4af0556b1a4a3e36de1ec1390a014c404ce94123bc",
+      "local_sha256": "eb63219850a39d39edc16de31678019176c9b8b920f522358d3aedaa3e16f48d",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/ai-nghia.json": {
+      "original_sha256": "f7a236b1bc68a527feb6a7c92ae8f34d9ed55c3ae2fc6c269d35a81b28622bfb",
+      "local_sha256": "768f4066ddb73e5a4297ea98a6b69c0d93fe982a8707e2f7ecd2945059fa7284",
+      "reason": "resource retained by the installed source version"
+    },
+    "tai-nguyen/fonts/OFL-alfaslabone.txt": {
+      "original_sha256": "05dd88a474f93493ff1db3a89974fbae9455ec4e911356ffcd2ab1efd2bd4ee9",
+      "local_sha256": "e315abc82a78710c7242e2f2e6529651fd631d4d50e6ad98ea194f9b54c3d701",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-anton.txt": {
+      "original_sha256": "eee1d24ff8f553eb732237c7dd9b945a78313ed49ad6de02872a47277741b44a",
+      "local_sha256": "ee67e6ee22790b7929f1a3769ca2801d565c64b5a9096942c1adf5596de9c9e4",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-archivo.txt": {
+      "original_sha256": "108b4e57c9c796d3d38d0428ca7ee39de47ad93187302718d9b2d8864b9b716b",
+      "local_sha256": "393a694c7dee6694a22c73049e95cea5d0808697a872c435862d33c0afc67091",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-archivoblack.txt": {
+      "original_sha256": "4eb085b4f06e3c1625d8b577902bf639d480633635837bf2ed94d1a7b1b842f5",
+      "local_sha256": "3173acd82f8c6159b5b1037b539fcbd4edff68e65c2ea8b9412b5a5ca97b08ff",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-asap.txt": {
+      "original_sha256": "a6f4d778db0d2a87c2c6e560f71eb018b4253505b2f23c108724dea5d4d74ed0",
+      "local_sha256": "28a24b68d2a1974e2d02f17ef0d702b0b1cccb80b9d57a57fd0981694b2c4f33",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-bagelfatone.txt": {
+      "original_sha256": "3c0c7ba68ec39dba0f2e811cbca3d420c167ef9001c5931ed8e870b53ba5b744",
+      "local_sha256": "4f40ab196ccf674056fed8b0e6d4f918eea183a149be8a67bff1239413ebada9",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-baloo2.txt": {
+      "original_sha256": "ad09b05dc8bc678c9daf7c4c5f7ef1f55e5726127f4330b2e98e40b9dffcb860",
+      "local_sha256": "7350acb49e7246c66cbbbb8ca2287f5a7c8bc912cbc26a820de1fab0baab59de",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-barlowcondensed.txt": {
+      "original_sha256": "186d750eb496a4c17a76385f82be6aea2ac1cf2de074a811d63786cf374ea73f",
+      "local_sha256": "b4cc842153e834885f3f9385ce26de4e1213d3ffbe473a6c0519e5522a8e3608",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-bevietnampro.txt": {
+      "original_sha256": "6b7f8f73609a25ea78c891e34cf37b06f8a676b7ea986e941e43b009110f2a85",
+      "local_sha256": "adba7f9c81d62e8b3c6c2ebfd24b1e86b162fcba89995497ec0bf32108ca95e5",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-bungee.txt": {
+      "original_sha256": "ff43f39d2143afa2ef0a7009629d25f62de23f0614ecdaea6dd07f6c58c5d2b1",
+      "local_sha256": "d5787a50dde5be6c6daecab9ed459939b1bc37cff0d0e00257eaf1ec2cf4c16c",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-cabin.txt": {
+      "original_sha256": "ad8b5d8e6364eccf4222d2986873ce6c97f900f1717c6d2b776fb373bac9aa85",
+      "local_sha256": "965bf33673aec648a3b399185639e502b58e52693d004fc03f6bbdf21b1a0094",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-chivo.txt": {
+      "original_sha256": "c9b69fa18c372df2b187b49efc57b1ea643b86a938e5af32f6b5a7af1017c891",
+      "local_sha256": "fe175da29ba37cd5e59db0c866b2b090e30a4291b8cef08e7265cc6bf529d155",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-epilogue.txt": {
+      "original_sha256": "95ebd6a2e4035b8398c83928fb85297b48441f27f405398c29b59aae899fc747",
+      "local_sha256": "51858ac9a6bf5bb29483879890cda0ad5d5a61dec6c09acb8a566d06995cba9c",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-exo2.txt": {
+      "original_sha256": "7f95a8eeecc6904ffc81cd10cc8ebc7fcee72a67922924bf45f02dff03b88127",
+      "local_sha256": "2dd9e0021eb22248531262dd58d95412d506f1c78c0628ecb89e42c95410cfcf",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-figtree.txt": {
+      "original_sha256": "140d37233e7f3ce7313798befa9600893bcceaf41a55fa0fa5ad52f7f657a268",
+      "local_sha256": "3b2cf414f05f46c29e551980d3b99bdf13a0eb00622976ff9ad59e81c8ff988a",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-fredoka.txt": {
+      "original_sha256": "5c9e7eee5c6b25f4b05b8d53b2e470ea4962f9ced742d044a98f7d95d1375bab",
+      "local_sha256": "7e8a3f9c3a47d062cc1d90590b4522e24bfd197b025b2ac576e58be993b59140",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-inter.txt": {
+      "original_sha256": "5b9321a4298cfeb6b34354164a1c3afc3db114569984c502b9b35d988fd58c57",
+      "local_sha256": "f14f2b95a38f4f20cad4d27f7710593f37534c046641be0348da7c28365f4e39",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-karla.txt": {
+      "original_sha256": "edf2c840acb9570fe02f40721126aa0da4e4011a0030cc6dce30780569f609b6",
+      "local_sha256": "11d712ab7f9cdeb22843b7b046d04adc995d535e9638827518a14272e203e6e2",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-lexend.txt": {
+      "original_sha256": "5da8505887d0fa7fe963445fd58852707fda34adfeb65af25c99d152bab285bd",
+      "local_sha256": "7928ea09cc69918071ef0f6404eb14ba26f920afb0237c3d99e996be89bddcbd",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-lora.txt": {
+      "original_sha256": "1d9a970809ac804b582a6ce7f0ebc4e7fefcbfd7ff6299cad35ee656a21be716",
+      "local_sha256": "54c64a3982620e6d411a36d492f9c56021b71b84b0a118f23635de15c115bfa5",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-manrope.txt": {
+      "original_sha256": "58172e0c0fac2cda8a37b348164bb55e44b0e69051e557e92b1d3f6910141f7b",
+      "local_sha256": "4b8929f05a122b7abb9059501dc7dc4df86f8c97d5a1769d60d82cf2d2795dde",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-merriweather.txt": {
+      "original_sha256": "715bd349bfa6116f99e351e1548321dcfa25b91df65502d22ca8d624557697d2",
+      "local_sha256": "b4363fa08567b8c83d244e2a1f0a1fa1d25f75916e78865d0ee1dd03d05880e0",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-montserrat.txt": {
+      "original_sha256": "8b7141c03fa4f8d44e6345d5d4931709290f0f67875e452e95ac1fd3a027802e",
+      "local_sha256": "41cbef8d8a37b9e58a3c613a8958014bfc58801569c40211dfb251f600c6d718",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-mulish.txt": {
+      "original_sha256": "097e9ac414d9251c8580c073a13f8899798c66db746de60662148789ca693f19",
+      "local_sha256": "5e75c1df05d664bbd9406ddda7e8be63d760a1a47ae3cc02bd3f18f811349095",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-notosans.txt": {
+      "original_sha256": "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a",
+      "local_sha256": "bf51547e7634b219e85d0391a5836850696497e0cef079857978f286b5d9377f",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-nunito.txt": {
+      "original_sha256": "580df76c95a1ec5ab878ceb25bb3d85c6a076804e9c970c8c6972aea775fdf65",
+      "local_sha256": "656f26016ddc144bc5f77951bc9c3dd4e3b4fc3dcf1c37ac1c4d6f7bf75e3cee",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-opensans.txt": {
+      "original_sha256": "fbbbcfef55318de350562559b671360de6d597112ecc5c73881b05092db89602",
+      "local_sha256": "f64b1e99565d9511bf78e1f9c525c1f33cb7a8375e5f67a406866d37b99d8781",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-oswald.txt": {
+      "original_sha256": "0687c51a3126ae6963389181135a2eaea02f2e88f31230d27409952f28e84da5",
+      "local_sha256": "0fd731a904b729a4e02eaf5e8ebd06783edd9abe400e8882760160230675b652",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-outfit.txt": {
+      "original_sha256": "c676351bf8576b9aba743cd5eaa8c0e7ee0d51f805d720447b4df4ddb6a2e416",
+      "local_sha256": "916fdcb34129e58b62d12a9d27ac746bb8742bc42409521c1438521cfcea7eb5",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-playfairdisplay.txt": {
+      "original_sha256": "566be814f8e96e93dfa16101331557eb6b5467e9e03f627c0910fe93ca12300e",
+      "local_sha256": "ffdcfcc83d9335ec5c0bcf7ba2b2cbfbaade71571949fd8e529f914d7045dd4c",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-plusjakartasans.txt": {
+      "original_sha256": "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99",
+      "local_sha256": "05831cfb0b8fbbb02633f7c8968684f43a3b25cb9ea7e45db10b24078ddb922f",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-poppins.txt": {
+      "original_sha256": "6be04893d770899a015649c7aa3b582f871b272f8747a92b78b17c3e5c8b2573",
+      "local_sha256": "8975bebde6506cc6d42e8f81b0c7c5a7a31e8d24128681a96c216340669ea9c6",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-publicsans.txt": {
+      "original_sha256": "157a9e77f7580246e97c769490e2e977ae94399f9d30f4556015c41fe8c28bac",
+      "local_sha256": "e0468b7b70bcf81a25f3f2347080e05514562380f54d998711fc356f0c8fda33",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-quicksand.txt": {
+      "original_sha256": "14d28541780d90f6577bb7abcc6f005bf6969614294e75c82abb8758a696ad46",
+      "local_sha256": "9750efe721688e6a270520d5b88be6057faa589368a6592ea0d543e2d7c746cc",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-raleway.txt": {
+      "original_sha256": "b177e8d2c9bb144b95d6618330fdb574dd86df1984f2930026ec2e64593f3357",
+      "local_sha256": "7e946cf1171784d1015279e7dc35f827957a6b5d1f1f659ae0c98e5f5e37ed9b",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-roboto.txt": {
+      "original_sha256": "061402327a96aadb0bfb694a960ed289ecd38d383e396243831ab81feb109c41",
+      "local_sha256": "7d96701533d059cfd4191a85ecfd159e262527abd737eae6d9fb533844c70410",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-robotocondensed.txt": {
+      "original_sha256": "0e4cc6ece88573545be2ed25835363662a6182ba4a4c1b5c8feda52add30e8a6",
+      "local_sha256": "e794b23d9e437659ce254bd516111d75b580a75352c4446e103b72b78561f838",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-rubik.txt": {
+      "original_sha256": "472cbe7c25441df63e9c7864b43eb3c0f4b3df950c66a76224e6cfe1eae843fb",
+      "local_sha256": "adc65fd853d8a24e2ca8aba1f9483198cb436203ad9c9ef27e08c11fe27e25a4",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-sora.txt": {
+      "original_sha256": "ba0b9729c9428ba79a0459ab8ec575791b51509dbec213e383d0316d37fec299",
+      "local_sha256": "fdd8dfd9b77fc1b71917ba0b8c6f86152f8daa96f4b51a5f41391b4ebf5dc322",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-sourcesans3.txt": {
+      "original_sha256": "ed86f375d70bd39238d13b2ba5bd3bed20b3fe4847fa1356a63f380d2b26a8a5",
+      "local_sha256": "09746787287a289323b0ec3cff4d1a4a801331b82b7207c1e186f5d26619a392",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-spacegrotesk.txt": {
+      "original_sha256": "c6dec685825f73b18c20926fddc65e8315642e12986f15db0699170940a09efc",
+      "local_sha256": "564ce565c371c5e5bbf286006565a7c9aa55a9f56e7ca58d56e05d649dd61a72",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-urbanist.txt": {
+      "original_sha256": "ee1221b1c2d08920e5f9ca764eb228dafa5c8090df9cf665373c2287b9cb8f49",
+      "local_sha256": "9f23ee9f7a1196be7d8108c7a148ab4bef9c0ee051fdd3622d18f1f1a70e6512",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/fonts/OFL-worksans.txt": {
+      "original_sha256": "749aca05078664ce682dce1b1b10096ac397cb088c1a6df4e1bb56f0092a9272",
+      "local_sha256": "3bbc7c84e02587de8d5890cff2688e9eec20754f9f3afea00278b6e8f8029b30",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/am-diu-phim.cube": {
+      "original_sha256": "b216633293034339e9c032484f6f7259e47e0a0c232b8aa6734eea0c266b3425",
+      "local_sha256": "86b86c4fbf8c1a403e429e02de2fbf3ec6764c93ee0c41a6852b12f0e57455ba",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/am-diu.cube": {
+      "original_sha256": "8574665a3b0593037989cf35b4e34a1fa7d19fe6868ae12ea2d69debf7a9b019",
+      "local_sha256": "f4b27cde2cac5c85e3c2237cdb7646d1d908a4851fd5eea98042e3dafa40f160",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/am-manh-phim.cube": {
+      "original_sha256": "609ff20b842aa244e2c85c0778b65ceb398562588d04e4236939b168e22abf4a",
+      "local_sha256": "02750ea2b447d103b39c5551e5c3d0b30863f1959e1a5ece582cd0465c73bc6b",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/am-manh.cube": {
+      "original_sha256": "56a91819c0599eb99e3f29388ba9e1f525e1dca0667406052c8d29fa3001a495",
+      "local_sha256": "538cc53b287b15088a0fa698afc821354777489b75d9c1fc6ee3daa3b978d568",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/am-vua-phim.cube": {
+      "original_sha256": "a01cb6cf4d4dc54e9566a4e69c50838d112964c705ab7a7ce8a6670b8ecb04e4",
+      "local_sha256": "557eec14d03a6db90faf86e3b84b647ac8782b34099ca3421e692f75d3eb71d7",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/am-vua.cube": {
+      "original_sha256": "a7808b9a6df0829fc067eff490abcd2d34dafd9b98a88141bb2af5517491d940",
+      "local_sha256": "feaad877087db27444f20b23803554e109e5f1d86d58afd11e9f72299c879aeb",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/den-trang.cube": {
+      "original_sha256": "d3609b58bd6a4014fc0b2c3e42e20ce3df5a36b72d8f61ae2dfcf46b5095ba39",
+      "local_sha256": "1ade9d9ea688fa2bb788f2717daa0c58df646b49d693b58a9dcb2e0d58f1c0ef",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/lanh-diu-phim.cube": {
+      "original_sha256": "d5d22a06c3eaeb633d3f31157e5e6fb4fc21d67c32feb1fb29e0ed082ce00e1f",
+      "local_sha256": "73e166aae94c2dd1383414b33a0f0235c04e0edd65f0fa8665fba12468db7b0f",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/lanh-diu.cube": {
+      "original_sha256": "5b54a7ffc6a7fc3b4fd9c6ad176011ba5f9792f234fefd74bf9fea6c6ccff80a",
+      "local_sha256": "89f40bfac23bad0886047e8e2d269d28c416ad0a3608d3830a1f6d4c10b1140a",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/lanh-manh-phim.cube": {
+      "original_sha256": "b81403942cbb1215802ba797272cdb82b1b550baf51593f72e2a2f1a0ea27b82",
+      "local_sha256": "c8302023118da989437e2c7588cd7f46331444f2e6bd04c0ec1f19c86fb07580",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/lanh-manh.cube": {
+      "original_sha256": "3fbd577664ffc328122fb918eeb6b0315e1317c822b4dd3d4ce0f6276487bd85",
+      "local_sha256": "edd6a4679b6bf8b33ea79e65036f2d373e83b33876ec85380a52af1c36094aef",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/lanh-vua-phim.cube": {
+      "original_sha256": "c0ed194c94d42ca9991073e90901f6a9e8a23b49d5f81d4193a8f1e08d93d746",
+      "local_sha256": "ab02ca472b31af0bdcd4f6ffbf7c6042341042c83b84337e782985ec566d661d",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/lanh-vua.cube": {
+      "original_sha256": "599b62267aeac8b37fa174e7067396deb02c0abba06fb3603564e4339ef64fd8",
+      "local_sha256": "3b2dd4ffdf78f0253086dd27f90f6f2a7e798361f0e0b22cc35b86d222cc75a7",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/nhat-mem.cube": {
+      "original_sha256": "00a878f746a14a4573317c41469b48f90df9f16c60db1ca3faa76e222bfbac2f",
+      "local_sha256": "7177287b9ebae5c2a22f57e0775b128df5cbb34eed75e9a01233ebbabf649ed5",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/ruc-ro.cube": {
+      "original_sha256": "707084f4e2a67209f50fa3fd5fa5cdd8e308e5da06cde41dfe036e3f1f658b9c",
+      "local_sha256": "69da985531fadcb109b82033b87cf88ac58d7328faffa42521d4a0e56203ae6d",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/trung-diu-phim.cube": {
+      "original_sha256": "9edf206453a1ad95ad0d4eb629bee0b541238ee23039bee7db13d8909be5f0c6",
+      "local_sha256": "7efa9132cc8c0233b0d0de75cf536972886fe084d453486bcc6ab460717913df",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/trung-diu.cube": {
+      "original_sha256": "7edd8c1ee8cc057876e6e04ccd859c20c4c3c297a730fbcb3975d6215633fa4c",
+      "local_sha256": "27007ee62fe6c01ba4fe62072b317f1f5529cdd229ac2fa737592e158de7eaa4",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/trung-manh-phim.cube": {
+      "original_sha256": "66ddf980051cb7ed4970a691f18391762b4aac977d7a65345b966912ec07d28a",
+      "local_sha256": "691539e19eefeca7af8a552a894808c150ca908aa7b85d3ba25562b751567992",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/trung-manh.cube": {
+      "original_sha256": "fbb0beea0d7673f1913c7115fe2dc7dd1e398cadede084c08b32ebd2d49b3780",
+      "local_sha256": "abfe89932fe3be3a4298cc12da945307f0b53875fcc504b8d2292d3498b62545",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/trung-vua-phim.cube": {
+      "original_sha256": "f036685734f976ef58f8851c440cc935212ab93b05b731df1ffcfcd5659984fd",
+      "local_sha256": "ab781795d0985ae61e337f6750537ac13c94766e5ee7f3c1a7bf2b30ad42fb18",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/trung-vua.cube": {
+      "original_sha256": "c9cff7a412cf909c4e3ac8a0b7e22a49283796dc1e4f9e4cd94504144444ffc2",
+      "local_sha256": "a3eb1466f482d821292c6ce67b1ed91dbe187fa673704faf5f21013bc24e0a54",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/xanh-cam-1.cube": {
+      "original_sha256": "8073ac93226d43d1072c13bbea05a72d5b45ca437c7968e62965da37323f9222",
+      "local_sha256": "8be2ea850135ecd6a82a5dca03338b6d67eb568b352dbed99af12d7dfd7ff079",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/xanh-cam-2.cube": {
+      "original_sha256": "a7c7c7441a94fa32924ab5d0354fc4b066c658fc374364e28389da352fb3569f",
+      "local_sha256": "541692eae7ae842794e580d38d2eff065f593876d93968f27b73fedab1c95248",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/luts/xanh-cam-3.cube": {
+      "original_sha256": "d3f24d4a915dea0b61969f68d65cc73f81c835ed15025eea369055263a04591f",
+      "local_sha256": "f12989543406fdbb827488663fec12a64efcc748ef36cd48745e792613b7e4c9",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/presets/canh-tram.json": {
+      "original_sha256": "cac4b9b92a5a6560a561745b9e0b49be4197afcbaf701e818a1a34b0d28eece9",
+      "local_sha256": "a1b220b191539b2163d8f78ea281cdc5ba19759c6f9dddecd1502a0f86386019",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/presets/chuyen-canh.json": {
+      "original_sha256": "b610f26dd8effbba9eed171e4262dc68cf71073865e6bc123e4b0a9b5a42d605",
+      "local_sha256": "27fc6cc608ce8b7688eecbd240a2091d61de0ac1b60f5ac8c4057dc36abf42e0",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/presets/do-am-luong.json": {
+      "original_sha256": "1f5b1c60dca6c0f7e94e320a5a18b8b248cb435bd078ee41f00c3a8ad50aba64",
+      "local_sha256": "c1af4b0794aa321cd2a1f1b0793a5d2ac925f879b41b12735024b9013e828f67",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/presets/kieu-chu-day-du.json": {
+      "original_sha256": "d7745f38d5fb9343bcfbfbe4390b6119ee0628ca102863bb81eb2b111235cb70",
+      "local_sha256": "42fc0fd820c4b821e5435be74e4936fe371e808c1fbecca7d27566efc4cf2866",
+      "reason": "Windows line endings"
+    },
+    "tai-nguyen/presets/kieu-chu.json": {
+      "original_sha256": "4a5761cf629325c7ee7ef1fceb77dfc05d3082bfac240aed6b9578d4780eb2fc",
+      "local_sha256": "06b0fe69da5629fd887a9f71a0c573e30ad413408b30a27edcd968859ba5c5bc",
+      "reason": "Windows line endings"
+    },
+    "v2/chung.py": {
+      "original_sha256": "1756ee0c0e1fddc36af9abce4651b26f46efbcfc840965c7771ad8225a1f85fa",
+      "local_sha256": "709bda7a935b0d6ffb9f3a4f9608400f3d3391f36200137cd03a9f79a19875d8",
+      "reason": "repository customization"
+    },
+    "v2/st.py": {
+      "original_sha256": "37d328ebaf8ae6e6d39e3143a8b46fbed2c01acb82493448329bffd82db853f1",
+      "local_sha256": "77621ba92990496e4e9d140ab928d72f07a3b6fb315e5a9e04f7f8451c91a80e",
+      "reason": "repository customization"
     }
+  },
+  "repository_extensions": {
+    "studio/moi_truong.py": "36fb9acad68a687464e33de13c8679d1f105e8cec60bdbb2829afba452529f3b"
   }
 }

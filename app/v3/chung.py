@@ -5,7 +5,59 @@ import hashlib, json, os, subprocess, sys, time, unicodedata, shutil, platform, 
 
 APP = os.path.dirname(os.path.abspath(__file__))          # .../app/v3  — lõi mới (1.3) của Studio
 SKILL = os.path.dirname(APP)                               # .../app      — gói Studio (giao diện, bản quyền, cập nhật)
-NFC = lambda s: unicodedata.normalize("NFC", s) if isinstance(s, str) else s
+def NFC(s):
+    """chuẩn NFC cho chuỗi; với ĐƯỜNG DẪN tồn tại ở dạng gốc (NFD — tên tệp chép từ Mac) mà bản NFC không có → giữ nguyên gốc (1.2.22).
+    1.4.0: đường dẫn tuyệt đối mà cả gốc lẫn NFC đều không có (chuỗi đã bị đổi sang NFC trước khi tới đây, tên trên đĩa là NFD) →
+    duong_co_that() dò tên thật trên đĩa; không thấy thì trả NFC như cũ."""
+    if not isinstance(s, str):
+        return s
+    n = unicodedata.normalize("NFC", s)
+    if n != s and os.path.exists(s) and not os.path.exists(n):
+        return s
+    if len(n) < 1024 and "\n" not in n and os.path.isabs(n) and not os.path.exists(n):
+        t = duong_co_that(n)
+        if t:
+            return t
+    return n
+
+
+def duong_co_that(p):
+    """1.4.0: đường dẫn người dùng / AI đưa → đường CÓ THẬT trên đĩa | None. Thử nguyên dạng, NFC, NFD, rồi dò TỪNG thư mục một so theo
+    NFC — tên lưu bằng dấu tổ hợp (NFD: chép từ macOS, một số ổ ngoài / phần mềm) mà chuỗi nhận vào đã thành dấu liền (NFC), hoặc đường
+    trộn hai dạng (vd «Video thô» NFC nhưng «MÁY TÍNH 2» NFD). NTFS / APFS phân biệt hai dạng nên os.path.exists(bản NFC) = False."""
+    if not isinstance(p, str) or not p:
+        return None
+    for x in dict.fromkeys((p, unicodedata.normalize("NFC", p), unicodedata.normalize("NFD", p))):
+        if os.path.exists(x):
+            return x
+    try:
+        a = os.path.abspath(p)
+    except (TypeError, ValueError):
+        return None
+    goc, phan = a, []
+    while True:
+        cha, ten = os.path.split(goc)
+        if not ten:
+            break
+        phan.append(ten)
+        goc = cha
+    cur = goc
+    for ten in reversed(phan):
+        thu = os.path.join(cur, ten)
+        if os.path.exists(thu):
+            cur = thu
+            continue
+        k = unicodedata.normalize("NFC", ten).casefold()
+        try:
+            ds = os.listdir(cur)
+        except OSError:
+            return None
+        khop = [x for x in ds if unicodedata.normalize("NFC", x) == unicodedata.normalize("NFC", ten)] or \
+               [x for x in ds if unicodedata.normalize("NFC", x).casefold() == k]
+        if not khop:
+            return None
+        cur = os.path.join(cur, khop[0])
+    return cur if os.path.exists(cur) else None
 _CFG = None
 
 MAC_DINH = {
@@ -43,13 +95,46 @@ def cau_hinh():
     """mặc định của lõi + mục "v3" trong cau-hinh.json của Studio (người dùng/bộ cài ghi; cập nhật không đè)"""
     global _CFG
     if _CFG is None:
-        g = doc_json(os.path.join(SKILL, "cau-hinh.json"), {}) or {}
+        g = _doc_cau_hinh_studio()
         c = json.loads(json.dumps(MAC_DINH))
-        _tron(c, g.get("v3") or {})
-        kho = g.get("kho") or {}
+        v3 = g.get("v3")
+        _tron(c, v3 if isinstance(v3, dict) else {})
+        kho = g.get("kho") if isinstance(g.get("kho"), dict) else {}
         c.setdefault("kho_goc", c.get("kho_goc") or kho.get("bo_mua") or kho.get("duong_dan") or "")
         _CFG = c
     return _CFG
+
+
+def _doc_cau_hinh_studio():
+    """1.2.23 (D-14): cau-hinh.json của Studio → dict. Không có tệp → {}. Hỏng / bị khoá / hợp lệ JSON nhưng không phải object (mảng, số…)
+    → {} (dùng mặc định, như v2/chung.goc_du_an) + một câu báo tiếng Việt ra stderr — trước: mảng làm `g.get` ném AttributeError, mọi
+    `duong()` sập; tệp hỏng thì im lặng dùng mặc định. Nhận cả tệp có BOM (Notepad Windows)."""
+    p = os.path.join(SKILL, "cau-hinh.json")
+    try:
+        with open(p, "r", encoding="utf-8-sig") as f:
+            g = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except Exception as ex:
+        print(f"⚠ Không đọc được cấu hình Studio {p} ({type(ex).__name__}: {str(ex)[:160]}) — lõi dùng mặc định", file=sys.stderr, flush=True)
+        return {}
+    if not isinstance(g, dict):
+        print(f"⚠ Cấu hình Studio {p} không phải object JSON (đang là {type(g).__name__}) — lõi dùng mặc định", file=sys.stderr, flush=True)
+        return {}
+    return g
+
+
+def _goc_du_an(c):
+    """thư mục chứa dự án — CÙNG thứ tự với v2/chung.goc_du_an: STUDIO_DU_AN (chạy thử) → cau-hinh v3.du_an (chuỗi khác rỗng) → mặc định
+    theo hệ (Mac ~/Movies — CapCut Mac chỉ đọc ở đó; Windows ~/Videos). 1.2.23 (D-14): du_an rỗng/khoảng trắng/sai kiểu không còn làm
+    lệch v2 (v2 coi là mặc định) hay sập expanduser."""
+    p = (os.environ.get("STUDIO_DU_AN") or "").strip()
+    if p:
+        return os.path.expanduser(p)
+    v = c.get("du_an")
+    if isinstance(v, str) and v.strip():
+        return os.path.expanduser(v.strip())
+    return os.path.expanduser("~/Movies/studio-du-an" if sys.platform == "darwin" else "~/Videos/studio-du-an")
 
 
 def _data_studio():
@@ -63,7 +148,7 @@ def duong(khoa):
     m = {
         "app": APP, "skill": SKILL, "du_lieu": dl,
         "ho_so": os.path.join(SKILL, "nao", "ca-nhan"),                 # dùng chung hồ sơ kênh của Studio
-        "du_an": os.path.expanduser(c.get("du_an") or "~/Videos/studio-du-an"),
+        "du_an": _goc_du_an(c),                 # 1.2.22: Mac dùng ~/Movies (CapCut chỉ đọc ở đó); 1.2.23 (D-14): cùng thứ tự với v2
         "kho_chi_muc": os.path.join(dl, "kho-chi-muc"),
         "mo_hinh": os.path.join(APP, "mo-hinh"), "font_mac_dinh": os.path.join(APP, "font-mac-dinh"),
         "tai_len": os.path.join(dl, "tai-len"), "nhat_ky": os.path.join(dl, "nhat-ky"),
@@ -138,6 +223,12 @@ def duong_ascii(p):
 
 def o_dia_trong_gb(p):
     """GB còn trống của ổ chứa p (None nếu không đo được)"""
+    gia = os.environ.get("STUDIO_THU_O_TRONG_GB")          # 1.2.24: CHỈ để thử «ổ gần đầy» (kiểm thử), không đặt thì đo thật
+    if gia:
+        try:
+            return float(gia)
+        except ValueError:
+            pass
     try:
         d = p if os.path.isdir(p) else os.path.dirname(os.path.abspath(p))
         while d and not os.path.exists(d):
@@ -224,8 +315,90 @@ def python_nen():
 
 
 
+_DAI_LENH_TOI_DA = 30000          # Windows: dòng lệnh tối đa 32 767 ký tự (WinError 206)
+_FF_BAN = {}
+
+
+def _ff_ban_chinh():
+    if "v" not in _FF_BAN:
+        try:
+            r = subprocess.run([duong("ffmpeg"), "-hide_banner", "-version"], capture_output=True, timeout=20, creationflags=_NO_WINDOW)
+            m = re.search(rb"ffmpeg version n?(\d+)", r.stdout)
+            _FF_BAN["v"] = int(m.group(1)) if m else 7
+        except Exception:
+            _FF_BAN["v"] = 7
+    return _FF_BAN["v"]
+
+
+# E-11 (1.2.23): cờ bộ lọc → cờ đọc-từ-tệp của ffmpeg < 7 (ffmpeg ≥ 7 dùng tiền tố chung `-/<cờ> <tệp>`).
+# Cờ không có trong bảng (vd -filter_complex_threads) không bao giờ bị thay.
+_CO_LOC_SCRIPT = {"-filter_complex": "-filter_complex_script", "-lavfi": "-filter_complex_script",
+                  "-vf": "-filter_script:v", "-filter:v": "-filter_script:v", "-af": "-filter_script:a", "-filter:a": "-filter_script:a"}
+_TEP_LOC_CHO = []                 # tệp loc-*.txt của người gọi lenh_ngan(cmd) trực tiếp (không truyền tep_tam) → xoá lúc thoát
+_TEP_LOC_DON = {"da": False}
+
+
+def _thu_muc_loc():
+    import tempfile
+    d = os.path.join(tempfile.gettempdir(), "studio-loc")
+    os.makedirs(d, exist_ok=True)
+    if not _TEP_LOC_DON["da"]:                     # một lần / tiến trình: dọn loc-*.txt mồ côi > 6 giờ (tiến trình bị giết giữa chừng)
+        _TEP_LOC_DON["da"] = True
+        han = time.time() - 6 * 3600
+        try:
+            for f in os.listdir(d):
+                p = os.path.join(d, f)
+                try:
+                    if f.startswith("loc-") and os.path.getmtime(p) < han:
+                        os.remove(p)
+                except OSError:
+                    pass                           # tệp đang được tiến trình khác dùng / đã bị xoá — lần sau dọn
+        except OSError:
+            pass
+        import atexit
+        atexit.register(xoa_tep_loc, _TEP_LOC_CHO)
+    return d
+
+
+def xoa_tep_loc(ds):
+    """xoá các tệp bộ lọc tạm lenh_ngan đã tạo (ds: list đường) — gọi sau khi ffmpeg chạy xong"""
+    while ds:
+        p = ds.pop()
+        try:
+            os.remove(p)
+        except FileNotFoundError:
+            pass
+        except OSError as ex:
+            log(None, f"không xoá được tệp bộ lọc tạm {p}: {ex}")
+
+
+def lenh_ngan(cmd, tep_tam=None):
+    """1.2.22: lệnh ffmpeg quá dài cho Windows (bộ lọc camera/lớp nhiều keyframe) → đưa giá trị bộ lọc dài ra tệp tạm.
+    ffmpeg ≥ 7: `-/<cờ> <tệp>` (mọi cờ). ffmpeg < 7 (E-11, 1.2.23): -filter_complex/-lavfi → -filter_complex_script, -vf/-filter:v →
+    -filter_script:v, -af/-filter:a → -filter_script:a — trước đây -vf/-af/-lavfi giữ tên cờ mà giá trị thành đường tệp → "No such filter".
+    tep_tam: list → nhận đường các tệp tạm để người gọi xoá (xoa_tep_loc) sau khi ffmpeg xong; bỏ → tự xoá lúc tiến trình thoát.
+    Lệnh ngắn giữ nguyên."""
+    cmd = [str(c) for c in cmd]
+    if len(subprocess.list2cmdline(cmd)) <= _DAI_LENH_TOI_DA:
+        return cmd
+    import tempfile
+    ra = list(cmd)
+    for i in range(len(ra) - 1):
+        if ra[i] in _CO_LOC_SCRIPT and len(ra[i + 1]) > 2000:
+            fd, p = tempfile.mkstemp(prefix="loc-", suffix=".txt", dir=_thu_muc_loc())
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(ra[i + 1])
+            (tep_tam if isinstance(tep_tam, list) else _TEP_LOC_CHO).append(p)
+            ra[i] = ("-/" + ra[i][1:]) if _ff_ban_chinh() >= 7 else _CO_LOC_SCRIPT[ra[i]]
+            ra[i + 1] = p
+    return ra
+
+
 def sh(cmd, timeout=None, log=None, cwd=None, env=None, nhap=None):
     """chạy lệnh (list) → (mã, stdout, stderr) UTF-8, không mở cửa sổ. log(msg) nếu muốn in lệnh."""
+    tep_loc = []
+    if cmd and "ffmpeg" in os.path.basename(str(cmd[0])).lower():
+        cmd = lenh_ngan(cmd, tep_tam=tep_loc)
     if log:
         log("$ " + " ".join(str(c) for c in cmd[:12]) + (" …" if len(cmd) > 12 else ""))
     e = dict(os.environ)
@@ -240,6 +413,8 @@ def sh(cmd, timeout=None, log=None, cwd=None, env=None, nhap=None):
         return 124, (ex.stdout or b"").decode("utf-8", "replace"), "TIMEOUT " + str(timeout)
     except (OSError, FileNotFoundError) as ex:              # 1.2.21: lệnh không có (nvidia-smi trên máy không NVIDIA, ffmpeg chưa cài) → mã 127, không nổ
         return 127, "", f"{type(ex).__name__}: {ex}"
+    finally:
+        xoa_tep_loc(tep_loc)                                # E-11: tệp loc-*.txt không còn ở lại thư mục tạm
 
 
 def chi_cpu():
@@ -251,6 +426,15 @@ def chi_cpu():
 
 # ----------------------------------------------------------------------------- 1.2.21 (1e): ffmpeg có tiến độ, treo = không tiến
 def chay_ffmpeg(cmd, du_an, buoc, dur=None, im_toi_da=None, cwd=None, env=None):
+    """chạy ffmpeg có tiến độ + canh treo (xem _chay_ffmpeg). E-11: tệp bộ lọc tạm của lệnh dài được xoá khi ffmpeg xong (mọi nhánh)."""
+    tep_loc = []
+    try:
+        return _chay_ffmpeg(cmd, du_an, buoc, dur=dur, im_toi_da=im_toi_da, cwd=cwd, env=env, tep_loc=tep_loc)
+    finally:
+        xoa_tep_loc(tep_loc)
+
+
+def _chay_ffmpeg(cmd, du_an, buoc, dur=None, im_toi_da=None, cwd=None, env=None, tep_loc=None):
     """chạy ffmpeg (list, đã có đường ffmpeg ở đầu) với `-progress pipe:1 -nostats`; đọc out_time_us.
     Không tiến trong im_toi_da giây (cau-hinh ffmpeg_im_toi_da_giay, mặc định 300) → giết, trả (124, "TREO <giây> không tiến").
     nhat-ky.txt chỉ ghi khi tiến độ ĐỔI (≥ 10 % hoặc ≥ 60 s) — watchdog 45 phút của Studio nhìn vào đó. Không trần giờ cứng.
@@ -264,7 +448,7 @@ def chay_ffmpeg(cmd, du_an, buoc, dur=None, im_toi_da=None, cwd=None, env=None):
     except (TypeError, ValueError):
         im_toi_da = 300.0
     im_toi_da = max(30.0, im_toi_da)
-    cmd = cmd[:1] + ["-progress", "pipe:1", "-nostats"] + cmd[1:]
+    cmd = lenh_ngan(cmd[:1] + ["-progress", "pipe:1", "-nostats"] + cmd[1:], tep_tam=tep_loc)
     e = dict(os.environ); e.setdefault("PYTHONUTF8", "1")
     if env:
         e.update(env)
@@ -364,16 +548,78 @@ def _bit_depth(pix_fmt):
     return int(m.group(1)) if m else 8
 
 
-def ffprobe(p):
-    """→ {"w","h","fps","dur","co_am","codec","xoay","nb_frames", "pix_fmt","bit_depth","color_transfer","color_primaries","color_space","hdr"}; lỗi → None.
-    fps: avg_frame_rate trước (đúng với tệp VFR điện thoại), r_frame_rate dự phòng (1.2.21)."""
-    ma, out, _ = sh([duong("ffprobe"), "-v", "error", "-print_format", "json", "-show_streams", "-show_format", p])
+# T2-13 (1.2.23): tệp "chỉ trên mây" (OneDrive / iCloud Drive / Google Drive cho máy tính): mở tệp = tải cả tệp về → ffprobe chặn lâu
+# hoặc vô hạn khi mạng chậm / mất. Windows: thuộc tính RECALL_ON_DATA_ACCESS / RECALL_ON_OPEN / OFFLINE; macOS: cờ SF_DATALESS.
+_THUOC_TINH_MAY = 0x00400000 | 0x00040000 | 0x00001000
+_SF_DATALESS = 0x40000000
+LOI_FFPROBE = {}                   # đường → lý do tiếng Việt lần đọc hỏng gần nhất (ly_do_ffprobe)
+_FFPROBE_HONG = {}                 # (đường, cỡ, mtime, trên mây) → lý do — hỏng/hết giờ một lần thì không chờ lại trong cùng tiến trình
+
+
+def tep_tren_may(p):
+    """→ (True, "") khi tệp có sẵn trên ổ máy; (False, lời tiếng Việt) khi là tệp CHỈ TRÊN MÂY chưa tải về (mở ra sẽ phải tải cả tệp)."""
+    try:
+        st = os.stat(p)
+    except OSError as ex:
+        return False, f"không mở được tệp ({type(ex).__name__}: {ex})"
+    if os.name == "nt" and getattr(st, "st_file_attributes", 0) & _THUOC_TINH_MAY:
+        return False, ("tệp đang ở OneDrive / ổ đám mây, CHƯA có trên máy — bấm chuột phải vào tệp → «Luôn giữ trên thiết bị này» "
+                       "(Always keep on this device) rồi chờ tải xong, hoặc chép tệp vào một thư mục trên ổ máy")
+    if sys.platform == "darwin" and getattr(st, "st_flags", 0) & _SF_DATALESS:
+        return False, ("tệp đang ở iCloud Drive, CHƯA tải về máy — trong Finder bấm biểu tượng tải xuống (đám mây) cạnh tệp, "
+                       "hoặc chép tệp vào thư mục trên ổ máy")
+    return True, ""
+
+
+def ly_do_ffprobe(p):
+    """lý do (tiếng Việt) lần ffprobe(p) gần nhất trả None trong tiến trình này; None khi chưa hỏng"""
+    return LOI_FFPROBE.get(str(p))
+
+
+def ffprobe(p, timeout=None):
+    """→ {"w","h","fps","dur","co_am","codec","xoay","nb_frames", "pix_fmt","bit_depth","color_transfer","color_primaries","color_space","hdr"[, "max_cll"]};
+    lỗi → None (lý do: ly_do_ffprobe(p), đồng thời in một dòng nhật ký).
+    fps: avg_frame_rate trước (đúng với tệp VFR điện thoại), r_frame_rate dự phòng (1.2.21).
+    T2-13: có HẠN (mặc định 60 s; tệp > 1 GB: 120 s) — tệp chỉ trên mây / ổ mạng / USB rút giữa chừng không còn treo lệnh vô hạn;
+    tệp đã HẾT GIỜ một lần thì lần gọi sau (cùng tiến trình, tệp chưa đổi) trả None ngay — không chờ lại hàng chục lần."""
+    k = str(p or "")
+    try:
+        st = os.stat(k)
+    except OSError as ex:
+        LOI_FFPROBE[k] = f"không đọc được tệp {os.path.basename(k) or k!r}: {type(ex).__name__}"
+        return None
+    co_san, ly_do_may = tep_tren_may(k)
+    khoa = (k, st.st_size, int(st.st_mtime), co_san)
+    if khoa in _FFPROBE_HONG:
+        LOI_FFPROBE[k] = _FFPROBE_HONG[khoa]
+        return None
+    han = float(timeout or (120 if st.st_size > (1 << 30) else 60))
+    ma, out, err = sh([duong("ffprobe"), "-v", "error", "-print_format", "json", "-show_streams", "-show_format", k], timeout=han)
     if ma != 0:
+        if ma == 124:
+            ly = f"ffprobe đọc {os.path.basename(k)} quá {int(han)} s mà chưa xong" + (f" — {ly_do_may}" if not co_san else
+                 " (ổ mạng / USB chậm hoặc vừa bị rút?) — chép tệp vào ổ máy rồi thử lại")
+        elif ma == 127:
+            ly = f"không chạy được ffprobe ({" ".join(err.split())[:160]}) — cài lại ffmpeg (Bác sĩ Studio)"
+        elif st.st_size == 0:                               # 1.4.2 (L02-9): nói rõ bằng tiếng Việt, không dán nguyên văn ffprobe
+            ly = f"tệp {os.path.basename(k)} rỗng (0 byte) — tệp tải chưa xong hoặc chép bị lỗi; tải / chép lại tệp"
+        elif re.search(r"moov atom not found|Invalid data found|End of file|Truncating packet", err or "", re.I):
+            ly = (f"tệp {os.path.basename(k)} không đọc được như video: tệp chưa trọn (tải hoặc chép dở, quay bị ngắt) hoặc không phải video — mở thử bằng trình phát; "
+                  "nếu không phát được thì tải / chép lại tệp")
+        else:
+            ly = f"tệp {os.path.basename(k)} không đọc được như video (ffprobe mã {ma}: {" ".join(err.split())[-200:]})" + (f" — {ly_do_may}" if not co_san else "")
+        LOI_FFPROBE[k] = ly
+        if ma == 124:                                       # chỉ nhớ lần HẾT GIỜ (đắt); lỗi thường chạy lại rẻ, có thể do tệp đang bị khoá tạm
+            _FFPROBE_HONG[khoa] = ly
+        log(None, "ffprobe: " + ly)
         return None
     try:
         j = json.loads(out)
-    except Exception:
+    except Exception as ex:
+        LOI_FFPROBE[k] = f"ffprobe trả dữ liệu hỏng cho {os.path.basename(k)} ({type(ex).__name__})"
+        log(None, "ffprobe: " + LOI_FFPROBE[k])
         return None
+    LOI_FFPROBE.pop(k, None)
     v = next((s for s in j.get("streams", []) if s.get("codec_type") == "video"), None)
     a = next((s for s in j.get("streams", []) if s.get("codec_type") == "audio"), None)
     ra = {"dur": float(j.get("format", {}).get("duration") or 0), "co_am": a is not None, "w": 0, "h": 0, "fps": 30.0, "codec": "", "xoay": 0,
@@ -402,6 +648,16 @@ def ffprobe(p):
         for sd in v.get("side_data_list", []) or []:
             if "rotation" in sd:
                 rot = int(float(sd["rotation"]))
+            if sd.get("dv_profile") is not None:           # 1.4.2 (L06-6): Dolby Vision (iPhone HLG + RPU profile 8)
+                try:
+                    ra["dovi"] = int(sd["dv_profile"])
+                except (TypeError, ValueError):
+                    ra["dovi"] = 0
+            if sd.get("max_content"):                      # E-12: MaxCLL (nit) → đỉnh cho tone-map HDR
+                try:
+                    ra["max_cll"] = float(sd["max_content"])
+                except (TypeError, ValueError):
+                    pass
         rot = rot or int(float((v.get("tags") or {}).get("rotate", 0) or 0))
         ra["xoay"] = rot % 360
         if ra["xoay"] in (90, 270):
@@ -413,6 +669,23 @@ def ffprobe(p):
 
 
 _CO_FILTER = {}
+_CO_PLACEBO = {}
+
+
+def co_libplacebo():
+    """1.4.2 (L06-6): libplacebo CHẠY ĐƯỢC trên máy này (có bộ lọc + GPU Vulkan thật, chạy thử 1 khung; chỉ CPU thì không).
+    Thử một lần / tiến trình; lỗi → False (dùng zscale như cũ)."""
+    if "ok" not in _CO_PLACEBO:
+        ok = False
+        try:
+            if co_filter("libplacebo") and not chi_cpu():
+                ma, _, _ = sh([duong("ffmpeg"), "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x64:d=0.1",
+                               "-vf", "libplacebo=format=yuv420p", "-frames:v", "1", "-f", "null", "-"], timeout=60)
+                ok = ma == 0
+        except Exception:
+            ok = False
+        _CO_PLACEBO["ok"] = ok
+    return _CO_PLACEBO["ok"]
 
 
 def co_filter(ten):
@@ -423,19 +696,73 @@ def co_filter(ten):
     return ten in _CO_FILTER["ds"]
 
 
-def loc_mau_vao(info):
-    """1.2.21 (1f): chuỗi filter đặt TRƯỚC scale khi đọc nguồn, theo ffprobe(info):
-    HDR (HLG/PQ/bt2020) → tonemap về BT.709 (zscale+hable; thiếu zscale → colorspace); 10-bit SDR → format=yuv420p; 8-bit → "".
+# E-12 (1.2.23): HDR → SDR KHÔNG phải lựa chọn thẩm mỹ mà là đổi tín hiệu cho đúng màu gốc. Chuẩn BT.2408: trắng chuẩn (75 % HLG / PQ 203 nit)
+# = trắng SDR → zscale npl=203 (1.2.22 dùng npl=100 → mọi trung độ bị nén tối). Toán tử mobius: dưới điểm chuyển tiếp GIỮ NGUYÊN (da, xám, cỏ…),
+# chỉ nén phần sáng hơn về đỉnh. Đo trên mẫu HLG tổng hợp theo công thức BT.2100 (thu_E2.py, CPU): sai lệch lớn nhất ô da (thang 255)
+# hable+npl100 (1.2.22) 53 (da xỉn, trắng còn 182) · mobius 0.5 → 14 · mobius 0.7/0.8 → 6 · clip → 6 nhưng vùng 2× và 4,9× trắng cháy như nhau.
+# Kênh/AI đổi được qua cau-hinh v3 "hdr_sdr": {"toan_tu": mobius|clip|reinhard|hable|linear|gamma, "tham_so": số, "npl": nit, "dinh_nit": nit}.
+# libplacebo (BT.2390 + Dolby Vision RPU) KHÔNG làm mặc định: cần GPU Vulkan → máy không GPU / trình điều khiển lỗi thì cả bước hỏng.
+HDR_SDR_MAC_DINH = {"toan_tu": "mobius", "tham_so": 0.8, "npl": 203, "dinh_nit": 1000}
+_TOAN_TU_TONEMAP = ("mobius", "clip", "reinhard", "hable", "linear", "gamma")
+
+
+def cach_hdr_sdr(info=None):
+    """→ dict cách đổi HDR→SDR đang dùng (ghi được vào nguon.json / nhật ký): {toan_tu, tham_so, npl, dinh_nit, nguon}.
+    dinh_nit: MaxCLL của tệp (ffprobe max_cll) nếu có, không thì 1000 (đỉnh danh định HLG; PQ điện thoại thường ≤ 1000)."""
+    c = dict(HDR_SDR_MAC_DINH)
+    c["nguon"] = "may (BT.2408)"
+    rieng = cau_hinh().get("hdr_sdr")
+    rieng = rieng if isinstance(rieng, dict) else {}
+    for k in ("toan_tu", "tham_so", "npl", "dinh_nit"):
+        if rieng.get(k) is not None:
+            c[k] = rieng[k]
+            c["nguon"] = "cau_hinh hdr_sdr"
+    if str(c.get("toan_tu")) not in _TOAN_TU_TONEMAP:
+        log(None, f"cau-hinh hdr_sdr.toan_tu «{c.get('toan_tu')}» không hợp lệ (chỉ {'|'.join(_TOAN_TU_TONEMAP)}) — dùng {HDR_SDR_MAC_DINH['toan_tu']}")
+        c["toan_tu"] = HDR_SDR_MAC_DINH["toan_tu"]
+    try:
+        c["npl"] = min(10000.0, max(48.0, float(c["npl"])))
+        c["tham_so"] = float(c["tham_so"]) if c.get("tham_so") is not None else None
+        c["dinh_nit"] = float(c["dinh_nit"])
+    except (TypeError, ValueError):
+        log(None, f"cau-hinh hdr_sdr có số không hợp lệ ({rieng}) — dùng cách của máy")
+        c = dict(HDR_SDR_MAC_DINH, nguon="may (BT.2408)")
+    if rieng.get("dinh_nit") is None:
+        try:
+            mc = float((info or {}).get("max_cll") or 0)
+        except (TypeError, ValueError):
+            mc = 0.0
+        if mc >= c["npl"]:
+            c["dinh_nit"] = mc
+    return c
+
+
+def loc_mau_vao(info, giu_bit=False):
+    """giu_bit (1.2.24): nguồn 10-bit SDR giữ 10-bit (yuv420p10le) cho tới sau LUT/cân màu — hạ 8-bit TRƯỚC LUT làm dải màu bậc thang
+    và LUT lệch giữa các clip; người gọi tự đưa về yuv420p sau chỉnh màu (ghep.bo_loc_mau làm việc đó).
+    1.2.21 (1f): chuỗi filter đặt TRƯỚC scale khi đọc nguồn, theo ffprobe(info):
+    HLG/PQ → BT.709 SDR (E-12: zscale npl=203 + tonemap mobius giữ trung độ — xem cach_hdr_sdr); BT.2020 SDR → chỉ đổi gam màu;
+    thiếu zscale → colorspace (không tone-map được HLG/PQ thật); 10-bit SDR → format=yuv420p; 8-bit → "".
     Dùng ở proxy, ghép nguồn, base, lớp video, broll, học mẫu — một chỗ, mọi nơi cùng màu."""
     info = info or {}
+    if info.get("hdr") and info.get("dovi") is not None and co_libplacebo():
+        # 1.4.2 (L06-6): Dolby Vision → libplacebo đọc lớp RPU (đúng màu người quay thấy trên iPhone); zscale bỏ qua RPU nên lệch màu da
+        return ("libplacebo=apply_dolbyvision=1:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:"
+                + ("format=yuv420p10le" if giu_bit else "format=yuv420p"))
     if info.get("hdr"):
         if co_filter("zscale") and co_filter("tonemap"):
-            return ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+            c = cach_hdr_sdr(info)
+            tm = ""                                        # BT.2020 mà hàm truyền SDR: không có gì sáng hơn trắng → chỉ đổi gam màu
+            if info.get("color_transfer") in ("arib-std-b67", "smpte2084"):
+                dinh = max(1.0, c["dinh_nit"] / c["npl"])
+                ts = f":param={c['tham_so']:g}" if c.get("tham_so") is not None and c["toan_tu"] in ("mobius", "reinhard", "gamma", "linear") else ""
+                tm = f"tonemap={c['toan_tu']}{ts}:desat=0:peak={dinh:.4g},"
+            return (f"zscale=t=linear:npl={c['npl']:g},format=gbrpf32le,zscale=p=bt709,{tm}"
                     "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
         iall = "bt2020" if (info.get("color_primaries") == "bt2020" or str(info.get("color_space", "")).startswith("bt2020")) else "bt709"
         return f"colorspace=all=bt709:iall={iall}:format=yuv420p"
     if int(info.get("bit_depth") or 8) > 8 or str(info.get("pix_fmt") or "").endswith(("10le", "12le", "10be", "16le")):
-        return "format=yuv420p"
+        return "format=yuv420p10le" if giu_bit else "format=yuv420p"
     return ""
 
 
@@ -552,7 +879,8 @@ def _duong_phan_cung():
 
 
 def _khoa_tep(f, mo=True, cho_toi_da=120.0):
-    """khoá / mở khoá tệp .lock → True khi được. R4a (1.2.21): Windows dùng LK_NBLCK + vòng chờ ngắn (5–25 ms) tới cho_toi_da giây —
+    """khoá / mở khoá tệp .lock → True khi được. R4a (1.2.21): Windows dùng LK_NBLCK, macOS (1.2.23) dùng
+    flock LOCK_EX|LOCK_NB — cả hai vòng chờ ngắn (5–25 ms) tới cho_toi_da giây, không chặn vô hạn —
     LK_LOCK cũ chỉ thử 10 lần cách 1 s rồi ném OSError (bị nuốt): 2 tiến trình ghi dồn dập → bên chờ trượt 10 lần liền → ghi KHÔNG khoá
     → mất cập nhật (đo 2 × 50 lần: tổng 99). Hết cho_toi_da vẫn không khoá được → False (người gọi ghi nhật ký, vẫn ghi để không treo việc)."""
     try:
@@ -572,9 +900,21 @@ def _khoa_tep(f, mo=True, cho_toi_da=120.0):
                         return False
                     time.sleep(0.005 + random.random() * 0.02)
         else:
+            # 1.2.23 (E-04 vòng 2): macOS cũng KHÔNG chặn vô hạn — LOCK_EX|LOCK_NB + vòng chờ tới cho_toi_da như Windows
+            # (trước: flock(LOCK_EX) chặn, bỏ qua cho_toi_da → một tiến trình treo giữ khoá thì việc khác chờ mãi)
             import fcntl
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX if mo else fcntl.LOCK_UN)
-            return True
+            if not mo:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                return True
+            het = time.time() + cho_toi_da
+            while True:
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return True
+                except (BlockingIOError, PermissionError):
+                    if time.time() > het:
+                        return False
+                    time.sleep(0.005 + random.random() * 0.02)
     except OSError:
         return False
 
@@ -855,6 +1195,26 @@ def nang_luc_con_dung(nl=None):
     return bool(nl) and nl.get("khoa") == khoa_chuan() and nl.get("phien") == NANG_LUC_PHIEN
 
 
+def de_ky_thuat_vien():
+    """1.4.2: tham số kỹ thuật viên AI hạ TẠM vì lỗi máy thật → (dict, hết hạn epoch) | ({}, 0).
+    Chỉ có hiệu lực khi khoá phần cứng còn đúng (cùng card/driver/ffmpeg/CPU) và chưa hết hạn."""
+    p = os.path.join(_data_studio(), "ky-thuat-vien-de.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}, 0
+    ts, het = d.get("tham_so") if isinstance(d, dict) else None, float((d or {}).get("het_han") or 0)
+    if not isinstance(ts, dict) or not ts or time.time() >= het:
+        return {}, 0
+    try:
+        if d.get("khoa") and d["khoa"] != khoa_chuan():
+            return {}, 0
+    except Exception:
+        pass
+    return ts, het
+
+
 def hang_may(pc=None, ha_luong=True):
     """hạng máy A/B/C/D + bảng tham số công suất (mỗi bước đọc ở đây thay vì số cứng).
     · 1.2.21: có BẢN KÊ NĂNG LỰC (phan-cung.json["nang_luc"], đo bằng việc thật — do_chuan) → xếp hạng từ đó (ưu tiên hơn "chuan" cũ);
@@ -869,11 +1229,13 @@ def hang_may(pc=None, ha_luong=True):
       KẾT HỢP thông số: tốc độ không đẩy quá 1 bậc trên hạng thông số (RAM/luồng giới hạn chạy song song mà
       phép đo một tác vụ không thấy); số đo lúc máy bận (do_luc_may_ban) không kéo quá 1 bậc dưới hạng thông số.
     · Không có / số đo cũ (đổi ffmpeg, driver, số luồng) → theo thông số như trước (_hang_thong_so).
-    · cau-hinh.json {"v3": {"hang_may": "B"}} ép hạng (người dùng/bác sĩ máy).
+    · 1.4.2: KHÔNG còn ép hạng (cau-hinh v3.hang_may / hang_may_tham_so bị bỏ qua — hạng luôn là KẾT QUẢ ĐO trên đúng máy này).
+      Kỹ thuật viên AI chỉ đè TỪNG tham số khi có lỗi máy thật, ghi ở <STUDIO_DATA>/ky-thuat-vien-de.json kèm khoá phần cứng + hạn
+      (de_ky_thuat_vien) — đổi card/driver hoặc hết hạn mà không còn lỗi thì tự về số đo (nâng lại).
     · ha_luong: hệ đang bận > 60% CPU (luong_ranh) → sprite_luong / whisper_luong không vượt số luồng còn rảnh (tối thiểu 2).
     "ly_do" = câu giải thích cho Bác sĩ máy hiện."""
     pc = pc or phan_cung()
-    ep = str(cau_hinh().get("hang_may") or "").upper()
+    ep = ""                                  # 1.4.2: bỏ ép hạng
     luong, ram = int(pc.get("luong") or 4), float(pc.get("ram_gb") or 8)
     hang_ts, diem = _hang_thong_so(pc)
     ch = pc.get("chuan") or None
@@ -923,12 +1285,13 @@ def hang_may(pc=None, ha_luong=True):
               "whisper_luong": max(2, luong - b["whisper_tru"]),
               # 1.2.21: không trần cứng 10 — theo luồng và RAM trống (mỗi luồng vẽ ~0,6 GB)
               "sprite_luong": max(1, min(luong - b["sprite_tru"], max(2, int(ram_trong_gb() / 0.6))))})
-    de = cau_hinh().get("hang_may_tham_so") or {}
-    if isinstance(de, dict) and de:
+    de, het = de_ky_thuat_vien()
+    if de:
         for k, v in de.items():
             if k in b and v not in (None, "", 0):
                 b[k] = v
-        ly_do.append("cau-hinh đè: " + ", ".join(f"{k}={v}" for k, v in de.items()))
+        ly_do.append("kỹ thuật viên hạ tạm vì lỗi máy (tới " + time.strftime("%d/%m %H:%M", time.localtime(het)) + "): "
+                     + ", ".join(f"{k}={v}" for k, v in de.items()))
     if ha_luong:
         r = luong_ranh()
         b["may_ban"] = r["ban"]
@@ -1033,6 +1396,27 @@ NANG_LUC_PHIEN = 2
 NGUONG_BAN_KHI_DO = 0.3  # ≥ 30% CPU đã bị chiếm lúc đo → số đo thấp hơn thật đáng kể → gắn cờ do_luc_may_ban
 
 
+def _card_dang_gan():
+    """1.4.2 (L10-2): tên các card màn hình Windows đang thấy (user32.EnumDisplayDevicesW) — set rỗng khi không đọc được"""
+    ra = set()
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class DD(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("DeviceName", wintypes.WCHAR * 32), ("DeviceString", wintypes.WCHAR * 128),
+                        ("StateFlags", wintypes.DWORD), ("DeviceID", wintypes.WCHAR * 128), ("DeviceKey", wintypes.WCHAR * 128)]
+        for i in range(16):
+            d = DD(); d.cb = ctypes.sizeof(DD)
+            if not ctypes.windll.user32.EnumDisplayDevicesW(None, i, ctypes.byref(d), 0):
+                break
+            if d.DeviceString:
+                ra.add(d.DeviceString.strip())
+    except Exception:
+        return set()
+    return ra
+
+
 def _driver_gpu():
     """chuỗi driver card màn hình, đọc nhanh không chạy lệnh: Windows → registry lớp Display; Mac → phiên bản macOS"""
     try:
@@ -1050,10 +1434,12 @@ def _driver_gpu():
                         continue
                     try:
                         with winreg.OpenKey(k, ten) as kk:
-                            ra.append(f"{winreg.QueryValueEx(kk, 'DriverDesc')[0]} {winreg.QueryValueEx(kk, 'DriverVersion')[0]}")
+                            ra.append((str(winreg.QueryValueEx(kk, 'DriverDesc')[0]), str(winreg.QueryValueEx(kk, 'DriverVersion')[0])))
                     except OSError:
                         pass
-            return " | ".join(sorted(ra))
+            gan = _card_dang_gan()
+            loc = [x for x in ra if x[0] in gan] if gan else []
+            return " | ".join(sorted(f"{a} {b}" for a, b in (loc or ra)))
         if sys.platform == "darwin":
             return "macOS " + platform.mac_ver()[0]
     except Exception:

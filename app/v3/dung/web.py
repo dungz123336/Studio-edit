@@ -22,7 +22,7 @@ Không cần gói ngoài (client WebSocket tối giản bằng thư viện chu�
 Thử:  python v3/dung/web.py --thu <file.html> --ra <thư mục> [--w 1080 --h 600 --dur 3 --props '{...}' --do 60]
 """
 import os, sys, io, re, json, time, base64, socket, struct, threading, hashlib, atexit, shutil, subprocess, tempfile, weakref
-import urllib.request, urllib.parse
+import http.client, urllib.error, urllib.request, urllib.parse
 from pathlib import Path
 
 import numpy as np
@@ -45,7 +45,11 @@ HAN_KHUNG = 8.0           # giây cho mỗi lệnh JS của khung (veTai treo / 
 HAN_CHUP = 20.0           # giây cho mỗi lần chụp (máy bận vẫn kịp)
 LOI_TOI_DA = 6
 # 1.2.21: video cho trang web (VP9 webm) — chất lượng/cỡ là cấu hình máy: cau-hinh.json v3.web_video {crf, cao_toi_da, cpu_used, deadline}
-WEB_VIDEO_MAC_DINH = {"crf": 34, "cao_toi_da": 720, "cpu_used": 8, "deadline": "realtime"}
+# 1.2.23 (I-15): ca_tep_toi_da = nguồn dài hơn số giây này mà props không ghi đoạn (@a-b) → chỉ chuyển [0, độ dài lớp] (giới hạn vật lý:
+# video 60 phút trên máy yếu không còn mã hoá VP9 cả tệp); han_giay = trần thời gian một lần chuyển (vượt → báo rõ cho AI).
+WEB_VIDEO_MAC_DINH = {"crf": 34, "cao_toi_da": 720, "cpu_used": 8, "deadline": "realtime", "ca_tep_toi_da": 120, "han_giay": 900}
+# 1.2.23 (I-12): mọi gọi DevTools http://127.0.0.1 KHÔNG đi qua proxy (proxy hệ thống / HTTP_PROXY không có NO_PROXY trước đây chặn cả cổng cục bộ)
+_MO_CUC_BO = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def cau_hinh_web_video():
@@ -61,11 +65,44 @@ class LoiWeb(Exception):
     pass
 
 
+class LoiKetNoi(LoiWeb):
+    """1.2.23 (T3-08): kết nối tới trình duyệt đứt (Chromium/Edge sập, hết RAM, bị đóng giữa chừng) — LopWeb thử mở lại đúng 1 lần"""
+    pass
+
+
+_GOI_Y_SAP = ("trình duyệt dựng lớp web bị sập hoặc bị đóng giữa chừng (hết RAM?) — giảm số lớp web chạy song song "
+              "(cau-hinh.json v3 sprite_luong) hoặc bớt lớp web/3D nặng")
+
+
+def _loi_ket_noi(viec, ex):
+    return LoiKetNoi(f"{viec}: mất kết nối ({type(ex).__name__}: {str(ex)[:120]}) — {_GOI_Y_SAP}")
+
+
 # ======================================================================== WebSocket tối giản (RFC 6455, chỉ client) ====
 class _WS:
     def __init__(self, url, timeout=10.0):
-        u = urllib.parse.urlparse(url)
-        self.s = socket.create_connection((u.hostname, u.port or 80), timeout=timeout)
+        u = urllib.parse.urlparse(str(url or ""))
+        if not u.hostname:
+            raise LoiKetNoi(f"WebSocket: địa chỉ DevTools hỏng {str(url)[:80]!r} — {_GOI_Y_SAP}")
+        try:
+            self.s = socket.create_connection((u.hostname, u.port or 80), timeout=timeout)
+        except socket.timeout:
+            raise LoiKetNoi(f"WebSocket: không nối được {u.hostname}:{u.port} sau {timeout:.0f}s — {_GOI_Y_SAP}")
+        except OSError as ex:
+            raise _loi_ket_noi("WebSocket nối DevTools", ex)
+        try:
+            self._bat_tay(u)
+        except LoiWeb:
+            self.dong()
+            raise
+        except socket.timeout:
+            self.dong()
+            raise LoiKetNoi(f"WebSocket: bắt tay quá {timeout:.0f}s — {_GOI_Y_SAP}")
+        except OSError as ex:
+            self.dong()
+            raise _loi_ket_noi("WebSocket bắt tay", ex)
+
+    def _bat_tay(self, u):
         self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         key = base64.b64encode(os.urandom(16)).decode()
         duong = (u.path or "/") + (("?" + u.query) if u.query else "")
@@ -75,7 +112,7 @@ class _WS:
         while b"\r\n\r\n" not in buf:
             c = self.s.recv(4096)
             if not c:
-                raise LoiWeb("WebSocket: máy chủ đóng khi bắt tay")
+                raise LoiKetNoi("WebSocket: máy chủ đóng khi bắt tay — " + _GOI_Y_SAP)
             buf += c
         dau, self._du = buf.split(b"\r\n\r\n", 1)
         if b" 101" not in dau.split(b"\r\n", 1)[0]:
@@ -83,7 +120,10 @@ class _WS:
         self._du = bytearray(self._du)
 
     def dat_han(self, giay):
-        self.s.settimeout(giay)
+        try:
+            self.s.settimeout(giay)
+        except OSError as ex:                               # ổ cắm đã đóng (trình duyệt sập trước đó)
+            raise _loi_ket_noi("WebSocket", ex)
 
     def _doc(self, n):
         if len(self._du) >= n:
@@ -92,9 +132,14 @@ class _WS:
         out = bytearray(n); mv = memoryview(out)
         co = len(self._du); mv[:co] = self._du; self._du = bytearray()
         while co < n:
-            k = self.s.recv_into(mv[co:], n - co)
+            try:
+                k = self.s.recv_into(mv[co:], n - co)
+            except socket.timeout:
+                raise                                       # hết hạn chờ: người gọi đổi thành "quá Ns chờ …" (trang treo)
+            except OSError as ex:                           # ConnectionResetError (WinError 10054), ConnectionAbortedError…
+                raise _loi_ket_noi("WebSocket đọc", ex)
             if not k:
-                raise LoiWeb("WebSocket: kết nối đóng")
+                raise LoiKetNoi("WebSocket: trình duyệt đóng kết nối — " + _GOI_Y_SAP)
             co += k
         return bytes(out)
 
@@ -108,7 +153,12 @@ class _WS:
         else:
             dau.append(0x80 | 127); dau += struct.pack(">Q", n)
         dau += b"\x00\x00\x00\x00"          # khoá mặt nạ 0 (hợp lệ theo RFC) → khỏi XOR dữ liệu
-        self.s.sendall(bytes(dau) + data)
+        try:
+            self.s.sendall(bytes(dau) + data)
+        except socket.timeout:
+            raise LoiKetNoi("WebSocket: gửi lệnh tới trình duyệt quá hạn — " + _GOI_Y_SAP)
+        except OSError as ex:                               # BrokenPipeError / ConnectionResetError
+            raise _loi_ket_noi("WebSocket gửi", ex)
 
     def gui(self, text):
         self._gui_khung(0x1, text.encode("utf-8"))
@@ -131,7 +181,7 @@ class _WS:
             if op == 0xA:
                 continue
             if op == 0x8:
-                raise LoiWeb("WebSocket: trình duyệt đóng kết nối")
+                raise LoiKetNoi("WebSocket: trình duyệt đóng kết nối — " + _GOI_Y_SAP)
             manh.append(data)
             if b0 & 0x80:
                 return b"".join(manh).decode("utf-8", "replace")
@@ -160,8 +210,20 @@ class _Tab:
         self.su_kien = []           # sự kiện chưa xử lý (đã lọc)
         self.loi = []               # lỗi trang (exception / console.error / tài nguyên)
         self.da_tai = False
+        self.sap = False            # 1.2.23 (T3-08): Inspector.targetCrashed → lệnh sau báo ngay, không chờ hết hạn
+
+    def _nhan_json(self, viec):
+        """một thông điệp DevTools → dict; dữ liệu hỏng → LoiKetNoi (không để json.JSONDecodeError làm hỏng cả lần dựng)"""
+        t = self.ws.nhan()
+        try:
+            m = json.loads(t)
+        except ValueError:
+            raise LoiKetNoi(f"{viec}: trình duyệt trả dữ liệu hỏng ({t[:60]!r}) — {_GOI_Y_SAP}")
+        return m if isinstance(m, dict) else {}
 
     def goi(self, method, params=None, han=HAN_KHUNG):
+        if self.sap:
+            raise LoiKetNoi(f"{method}: tab trình duyệt đã sập — {_GOI_Y_SAP}")
         self._id += 1; mid = self._id
         self.ws.gui(json.dumps({"id": mid, "method": method, "params": params or {}}))
         het = time.time() + han
@@ -171,7 +233,7 @@ class _Tab:
                 raise LoiWeb(f"quá {han:.0f}s chờ {method} (trang treo? vòng lặp vô hạn?)")
             self.ws.dat_han(con)
             try:
-                m = json.loads(self.ws.nhan())
+                m = self._nhan_json(method)
             except socket.timeout:
                 raise LoiWeb(f"quá {han:.0f}s chờ {method} (trang treo? vòng lặp vô hạn?)")
             if m.get("id") == mid:
@@ -179,6 +241,8 @@ class _Tab:
                     raise LoiWeb(f"{method}: {m['error'].get('message')} {m['error'].get('data', '')}".strip())
                 return m.get("result") or {}
             self._xu_ly(m)
+            if self.sap:
+                raise LoiKetNoi(f"{method}: tab trình duyệt bị sập giữa chừng — {_GOI_Y_SAP}")
 
     def _xu_ly(self, m):
         me = m.get("method"); p = m.get("params") or {}
@@ -196,6 +260,7 @@ class _Tab:
         elif me == "Page.loadEventFired":
             self.da_tai = True
         elif me == "Inspector.targetCrashed":
+            self.sap = True
             self._ghi("tab trình duyệt bị sập (hết bộ nhớ?)")
 
     def _ghi(self, s):
@@ -211,9 +276,11 @@ class _Tab:
                 raise LoiWeb(f"trang không tải xong sau {han:.0f}s")
             self.ws.dat_han(con)
             try:
-                self._xu_ly(json.loads(self.ws.nhan()))
+                self._xu_ly(self._nhan_json("chờ tải trang"))
             except socket.timeout:
                 raise LoiWeb(f"trang không tải xong sau {han:.0f}s")
+            if self.sap:
+                raise LoiKetNoi("tab trình duyệt bị sập khi tải trang — " + _GOI_Y_SAP)
 
     def danh_gia(self, bieu_thuc, han=HAN_KHUNG, cho_promise=False):
         r = self.goi("Runtime.evaluate", {"expression": bieu_thuc, "returnByValue": True, "awaitPromise": cho_promise}, han=han)
@@ -307,14 +374,14 @@ def _thu_muc_phien():
 
 
 class _KhoaTep:
-    """khoá liên tiến trình bằng tệp (msvcrt / fcntl)"""
+    """khoá liên tiến trình bằng tệp (msvcrt / fcntl). han = giây chờ tối đa; viec = tên việc trong câu báo lỗi (tham số tuỳ chọn 1.2.23)"""
 
-    def __init__(self, duong):
-        self.duong = duong; self.f = None
+    def __init__(self, duong, han=60, viec="trình duyệt dùng chung"):
+        self.duong = duong; self.f = None; self.han = float(han); self.viec = viec
 
     def __enter__(self):
         self.f = open(self.duong, "a+b")
-        het = time.time() + 60
+        het = time.time() + self.han
         while True:
             try:
                 if os.name == "nt":
@@ -326,7 +393,8 @@ class _KhoaTep:
                 return self
             except OSError:
                 if time.time() > het:
-                    raise LoiWeb("không lấy được khoá trình duyệt dùng chung")
+                    self.f.close()
+                    raise LoiWeb(f"không lấy được khoá {self.viec} sau {self.han:.0f}s (tiến trình khác giữ quá lâu)")
                 time.sleep(0.05)
 
     def __exit__(self, *a):
@@ -346,23 +414,41 @@ class _TrinhDuyet:
         self.cong = cong; self.proc = proc; self.ho_so = ho_so; self.job = job; self.exe = exe
 
     def http(self, method, duong, han=10):
+        """GET/PUT tới cổng DevTools cục bộ. 1.2.23 (I-12): opener KHÔNG proxy (proxy hệ thống/HTTP_PROXY không còn chặn 127.0.0.1).
+        T3-08: lỗi mạng (URLError, ConnectionResetError, hết hạn, HTTP lỗi) → LoiKetNoi có câu tiếng Việt, không lọt OSError thô."""
         req = urllib.request.Request(f"http://127.0.0.1:{self.cong}{duong}", method=method)
-        with urllib.request.urlopen(req, timeout=han) as r:
-            b = r.read()
+        try:
+            with _MO_CUC_BO.open(req, timeout=han) as r:
+                b = r.read()
+        except urllib.error.HTTPError as ex:
+            raise LoiKetNoi(f"DevTools {duong}: HTTP {ex.code} — {_GOI_Y_SAP}")
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as ex:
+            raise _loi_ket_noi(f"DevTools {duong} (cổng {self.cong})", getattr(ex, "reason", ex) if isinstance(ex, urllib.error.URLError) else ex)
         try:
             return json.loads(b.decode("utf-8"))
-        except Exception:
+        except ValueError:
             return b.decode("utf-8", "replace")
 
     def _goi_browser(self, method, params, han=10):
-        ws_url = self.http("GET", "/json/version", han=3).get("webSocketDebuggerUrl")
+        d = self.http("GET", "/json/version", han=3)
+        ws_url = d.get("webSocketDebuggerUrl") if isinstance(d, dict) else None
+        if not ws_url:
+            raise LoiKetNoi(f"{method}: trình duyệt không trả địa chỉ DevTools — {_GOI_Y_SAP}")
         w = _WS(ws_url, timeout=han)
         try:
             w.dat_han(han)
             w.gui(json.dumps({"id": 1, "method": method, "params": params}))
+            het = time.time() + han
             while True:
-                m = json.loads(w.nhan())
-                if m.get("id") == 1:
+                if time.time() > het:
+                    raise LoiWeb(f"quá {han:.0f}s chờ {method} của trình duyệt")
+                try:
+                    m = json.loads(w.nhan())
+                except socket.timeout:
+                    raise LoiWeb(f"quá {han:.0f}s chờ {method} của trình duyệt")
+                except ValueError:
+                    raise LoiKetNoi(f"{method}: trình duyệt trả dữ liệu hỏng — {_GOI_Y_SAP}")
+                if isinstance(m, dict) and m.get("id") == 1:
                     if "error" in m:
                         raise LoiWeb(f"{method}: {m['error'].get('message')}")
                     return m.get("result") or {}
@@ -370,7 +456,10 @@ class _TrinhDuyet:
             w.dong()
 
     def tao_cua_so(self):
-        return self._goi_browser("Target.createTarget", {"url": "about:blank", "newWindow": True, "background": False})["targetId"]
+        r = self._goi_browser("Target.createTarget", {"url": "about:blank", "newWindow": True, "background": False})
+        if not r.get("targetId"):
+            raise LoiKetNoi("trình duyệt không tạo được cửa sổ cho lớp web — " + _GOI_Y_SAP)
+        return r["targetId"]
 
     def con_song(self):
         if self.proc is not None and self.proc.poll() is not None:
@@ -679,6 +768,7 @@ class LopWeb(Lop):
         else:
             self._loi("tai_nguyen_khong_co", "lớp web thiếu noi_dung.html hoặc noi_dung.ma")
         self._tab = None; self._hong = self.html is None
+        self._da_thu_lai = False                           # T3-08: đã mở lại trình duyệt/tab một lần sau khi mất kết nối
         self._tinh = False; self._info = {}
         self._lt_dat = None; self._khoa_dat = None
         self._khoa_anh = object(); self._anh = None
@@ -696,65 +786,135 @@ class LopWeb(Lop):
 
     _DUOI_VIDEO = (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".ts", ".mts")
 
-    def _video_web(self, p):
-        """video cho trang web (texture three.js / <video>): trình duyệt ẩn không giải mã H.264 → chuyển VP9 webm ≤720p, cache theo tệp"""
+    _WEBM_TOT = set()                                     # tệp cache webm đã ffprobe là hợp lệ (trong tiến trình này)
+
+    @staticmethod
+    def _webm_hop_le(ra):
+        """I-14: tệp cache webm dùng được? (ffprobe đọc được, có luồng video vp8/vp9, có độ dài) — tệp hỏng/dở không dùng mãi"""
+        if ra in LopWeb._WEBM_TOT:
+            return os.path.isfile(ra)
+        if not os.path.isfile(ra) or os.path.getsize(ra) <= 1000:
+            return False
+        info = chung.ffprobe(ra)
+        ok = bool(info) and str(info.get("codec") or "").lower() in ("vp9", "vp8") and float(info.get("dur") or 0) > 0 and int(info.get("w") or 0) > 0
+        if ok:
+            LopWeb._WEBM_TOT.add(ra)
+        return ok
+
+    def _video_web(self, p, doan=None):
+        """video cho trang web (texture three.js / <video>): trình duyệt ẩn không giải mã H.264 → chuyển VP9 webm, cache theo tệp + đoạn.
+        1.2.23:
+          · I-15: chỉ chuyển ĐOẠN cần — doan=(a, b) giây trong nguồn (props "…@a-b"; trang tua 0..b−a); không ghi đoạn mà nguồn dài hơn
+            web_video.ca_tep_toi_da → chỉ [0, độ dài lớp + 0,5 s] (ghi may_sua cho AI). Quá hạn web_video.han_giay → báo rõ cách sửa.
+          · I-16: giới hạn CẠNH NGẮN ≤ cao_toi_da (720p đúng nghĩa: dọc 720×1280, ngang 1280×720) — trước giới hạn chiều rộng (ngang 4K → 720×405).
+          · I-14: tên tạm riêng mỗi tiến trình/luồng + khoá tệp quanh mã hoá/chuyển + ffprobe kiểm tệp cache (hỏng → làm lại)."""
         if not p or not os.path.isfile(p):
             return p
-        if p.lower().endswith(".webm"):
+        if p.lower().endswith(".webm") and doan is None:
             return p
+        tam = None
         try:
+            cw = cau_hinh_web_video()
+            info = chung.ffprobe(p)
+            dai_nguon = float((info or {}).get("dur") or 0)
+            if doan is None and dai_nguon > float(cw["ca_tep_toi_da"]):
+                doan = (0.0, min(dai_nguon, float(self.dur) + 0.5))
+                self.may_sua.append({"lop": self.id, "sua": "web_video_doan", "tu": [0, round(dai_nguon, 2)], "toi": [0, round(doan[1], 2)],
+                                     "mo_ta": f"video {os.path.basename(p)} dài {dai_nguon:.0f}s → chỉ chuyển {doan[1]:.1f}s đầu cho trang "
+                                              f"(muốn đoạn khác: ghi props \"…@a-b\" theo giây của nguồn)"})
+            if doan is not None and dai_nguon > 0 and doan[0] >= dai_nguon:
+                self._loi("web_loi", f"đoạn @{doan[0]:g}-{doan[1]:g} nằm ngoài video {os.path.basename(p)} (dài {dai_nguon:.1f}s)")
+                return p
             st = os.stat(p)
             cache = os.path.join(self.ctx.du_an or os.getcwd(), "cache")
             os.makedirs(cache, exist_ok=True)
-            ra = os.path.join(cache, "web-%s.webm" % hashlib.md5(("%s|%d|%d" % (os.path.abspath(p), st.st_size, int(st.st_mtime))).encode("utf-8")).hexdigest()[:12])
-            if os.path.isfile(ra) and os.path.getsize(ra) > 1000:
+            k = "%s|%d|%d|%s|%s|%s" % (os.path.abspath(p), st.st_size, int(st.st_mtime), "" if doan is None else "%.3f-%.3f" % doan,
+                                       cw["cao_toi_da"], cw["crf"])
+            ra = os.path.join(cache, "web-%s.webm" % hashlib.md5(k.encode("utf-8")).hexdigest()[:12])
+            if self._webm_hop_le(ra):
                 return ra
-            cw = cau_hinh_web_video()
-            loc = _lop.loc_mau_vao(p)                      # 1.2.21 (§1f): nguồn 10-bit/HDR → bt709 trước scale
-            vf = (loc + "," if loc else "") + "scale='min(%d,iw)':-2" % int(cw["cao_toi_da"])
-            cmd = [chung.duong("ffmpeg"), "-v", "error", "-y", "-i", p, "-an", "-vf", vf, "-c:v", "libvpx-vp9", "-crf", str(int(cw["crf"])), "-b:v", "0",
-                   "-deadline", str(cw["deadline"]), "-cpu-used", str(int(cw["cpu_used"])), "-row-mt", "1", "-pix_fmt", "yuv420p", ra + ".tmp.webm"]
-            ma, out, err = chung.sh(cmd, timeout=900)
-            if ma != 0 or not os.path.isfile(ra + ".tmp.webm"):
-                self._loi("web_loi", f"không chuyển được video cho trang web: {err[-200:] if err else ma}")
-                return p
-            os.replace(ra + ".tmp.webm", ra)
-            return ra
-        except Exception as ex:
-            self._loi("web_loi", f"video cho trang web lỗi: {ex}")
+            han = float(cw.get("han_giay") or 900)
+            with _KhoaTep(ra + ".lock", han=han + 60, viec="chuyển video cho trang web"):
+                if self._webm_hop_le(ra):                 # tiến trình/luồng khác vừa làm xong
+                    return ra
+                loc = _lop.loc_mau_vao(info or p)          # 1.2.21 (§1f): nguồn 10-bit/HDR → bt709 trước scale
+                n = int(cw["cao_toi_da"])
+                vf = (loc + "," if loc else "") + ("scale='if(lt(iw,ih),trunc(min(%d,iw)/2)*2,-2)':'if(lt(iw,ih),-2,trunc(min(%d,ih)/2)*2)'" % (n, n))
+                tam = ra + ".%d.%d.tmp.webm" % (os.getpid(), threading.get_ident())
+                vao = ["-ss", "%.3f" % doan[0], "-i", p, "-t", "%.3f" % max(0.05, doan[1] - doan[0])] if doan is not None else ["-i", p]
+                cmd = [chung.duong("ffmpeg"), "-v", "error", "-y"] + vao + ["-an", "-vf", vf, "-c:v", "libvpx-vp9", "-crf", str(int(cw["crf"])),
+                       "-b:v", "0", "-deadline", str(cw["deadline"]), "-cpu-used", str(int(cw["cpu_used"])), "-row-mt", "1", "-pix_fmt", "yuv420p", tam]
+                ma, out, err = chung.sh(cmd, timeout=han)
+                if ma == 124:
+                    dd = (doan[1] - doan[0]) if doan else dai_nguon
+                    self._loi("web_loi", f"chuyển video {os.path.basename(p)} ({dd:.0f}s) cho trang web quá {han:.0f}s (máy chậm) — ghi đoạn ngắn hơn "
+                                         f"trong props (\"nguon:0@a-b\" / \"kho:<id>@a-b\", giây của nguồn) hoặc tăng cau-hinh web_video.han_giay")
+                    return p
+                if ma != 0 or not os.path.isfile(tam):
+                    self._loi("web_loi", f"không chuyển được video cho trang web: {' '.join(err.split())[-200:] if err else ma}")
+                    return p
+                os.replace(tam, ra)
+                tam = None
+                LopWeb._WEBM_TOT.discard(ra)
+                if not self._webm_hop_le(ra):
+                    self._loi("web_loi", f"video chuyển cho trang web hỏng (ffprobe không đọc được {os.path.basename(ra)})")
+                    return p
+                return ra
+        except (OSError, ValueError, LoiWeb) as ex:
+            self._loi("web_loi", f"video cho trang web lỗi: {type(ex).__name__}: {ex}")
             return p
+        finally:
+            if tam and os.path.isfile(tam):
+                try:
+                    os.remove(tam)
+                except OSError:
+                    pass
+
+    _RE_DOAN = re.compile(r"^(.*)@(\d+(?:[.,]\d+)?)-(\d+(?:[.,]\d+)?)$")
+
+    def _tach_doan(self, v):
+        """I-15: "nguon:0@12.5-16.5" → ("nguon:0", (12.5, 16.5)); không có đoạn → (v, None); đoạn sai → báo AI, bỏ đoạn"""
+        m = self._RE_DOAN.match(v)
+        if not m:
+            return v, None
+        a, b = float(m.group(2).replace(",", ".")), float(m.group(3).replace(",", "."))
+        if b <= a:
+            self._loi("web_loi", f"props `{v}`: đoạn @a-b cần b > a (giây của nguồn) — bỏ đoạn, dùng cả video")
+            return m.group(1), None
+        return m.group(1), (a, b)
 
     def _giai_props(self, props):
         def di(v):
+            doan = None
+            if isinstance(v, str) and "@" in v and (v.startswith(("nguon:", "kho:", "file:///")) or os.path.isabs(v.split("@")[0])):
+                v, doan = self._tach_doan(v)
             if isinstance(v, str) and v.startswith("nguon:"):          # video nguồn thứ i của dự án
                 try:
                     i = int(v[6:] or 0)
                     p = (self.ctx.nguon or [])[i]
-                except Exception:
+                except (ValueError, IndexError, TypeError):
                     p = None
                 if not p or not os.path.isfile(p):
                     self._loi("tai_nguyen_khong_co", f"props: không có video nguồn `{v}`")
                     return ""
-                return _uri(self._video_web(p))
+                return _uri(self._video_web(p, doan))
             if isinstance(v, str) and v.startswith("kho:"):
                 p = self.ctx.tai_nguyen(v[4:])
                 if not p:
                     self._loi("tai_nguyen_khong_co", f"props: không có tài nguyên kho `{v[4:]}`")
                     return ""
                 if str(p).lower().endswith(self._DUOI_VIDEO):
-                    p = self._video_web(p)
+                    p = self._video_web(p, doan)
                 return _uri(p)
             if isinstance(v, str) and v.lower().endswith(self._DUOI_VIDEO) and os.path.isfile(v):
-                return _uri(self._video_web(v))
+                return _uri(self._video_web(v, doan))
             if isinstance(v, str) and v.lower().startswith("file:///") and v.lower().endswith(self._DUOI_VIDEO):
-                try:
-                    from urllib.request import url2pathname
-                    from urllib.parse import urlparse, unquote
-                    pth = url2pathname(unquote(urlparse(v).path))
-                    if os.path.isfile(pth):
-                        return _uri(self._video_web(pth))
-                except Exception:
-                    pass
+                from urllib.request import url2pathname
+                from urllib.parse import urlparse, unquote
+                pth = url2pathname(unquote(urlparse(v).path))
+                if os.path.isfile(pth):
+                    return _uri(self._video_web(pth, doan))
+                self._loi("tai_nguyen_khong_co", f"props: không có tệp video `{v[:120]}`")
                 return v
             if isinstance(v, dict):
                 return {k: di(x) for k, x in v.items()}
@@ -789,16 +949,42 @@ class LopWeb(Lop):
     def le_noi_dung(self):
         return {"trai": 0, "phai": 0, "tren": 0, "duoi": 0}
 
+    # 1.2.23 (T3-08): lỗi có thể gặp khi nói chuyện với trình duyệt — đổi thành lỗi CỦA LỚP (web_loi trong kiem.json), không làm hỏng cả lần dựng.
+    # ThieuTruong (RuntimeError) KHÔNG nằm trong nhóm này: thiếu màu/hộp vẫn báo thieu_truong cho AI như cũ.
+    _LOI_LOP = (LoiWeb, OSError, ValueError, KeyError)
+
+    def _an_toan(self, fn):
+        """chạy fn() (cần tab). Kết nối tới trình duyệt đứt (LoiKetNoi: sập / hết RAM / bị đóng) → bỏ tab hỏng, mở lại trình duyệt + tab
+        ĐÚNG 1 LẦN rồi chạy lại; lỗi tiếp → ném ra để _hu ghi web_loi (kèm gợi ý giảm lớp web song song)."""
+        try:
+            return fn()
+        except LoiKetNoi as ex:
+            if self._da_thu_lai:
+                raise
+            self._da_thu_lai = True
+            chung.log(getattr(self.ctx, "du_an", None), f"lớp web {self.id}: {str(ex)[:200]} → mở lại trình duyệt + tab một lần")
+            self._bo_tab()
+            return fn()
+
+    def _bo_tab(self):
+        tab, self._tab = self._tab, None
+        self._o[0] = None
+        if tab is not None:
+            threading.Thread(target=tab.dong, daemon=True).start()
+
     def khoa_noi_dung(self, lt):
         if self._hong:
             return None
-        try:
+
+        def _lam():
             self._mo()
             if self._tinh:
                 return None
             return self._dat(lt)
-        except LoiWeb as ex:
-            self._hu(str(ex))
+        try:
+            return self._an_toan(_lam)
+        except self._LOI_LOP as ex:
+            self._hu(self._cau_loi(ex))
             return None
 
     def noi_dung(self, lt):
@@ -806,7 +992,8 @@ class LopWeb(Lop):
         w, h = self.kich_thuoc(); w, h = max(2, int(round(w))), max(2, int(round(h)))
         if self._hong:
             return self._trong(w, h), (0, 0)
-        try:
+
+        def _lam():
             self._mo()
             k = None if self._tinh else (self._khoa_dat if self._lt_dat == lt else self._dat(lt))
             if self._anh is not None and k == self._khoa_anh:
@@ -814,9 +1001,18 @@ class LopWeb(Lop):
             a = self._chup(w, h)
             self._anh = _lop.anh_skia_tu_numpy(a, bgra=True); self._khoa_anh = k
             return self._anh, (0, 0)
-        except LoiWeb as ex:
-            self._hu(str(ex))
+        try:
+            return self._an_toan(_lam)
+        except self._LOI_LOP as ex:
+            self._hu(self._cau_loi(ex))
             return self._trong(w, h), (0, 0)
+
+    @staticmethod
+    def _cau_loi(ex):
+        if isinstance(ex, LoiWeb):
+            return str(ex)
+        return f"lỗi khi dựng lớp ({type(ex).__name__}: {str(ex)[:160]}) — {_GOI_Y_SAP}" if isinstance(ex, OSError) else \
+            f"dữ liệu trình duyệt trả về không đọc được ({type(ex).__name__}: {str(ex)[:160]})"
 
     @staticmethod
     def _trong(w, h):
@@ -826,10 +1022,7 @@ class LopWeb(Lop):
         id_ = "tai_nguyen_khong_co" if "Edge/Chrome" in msg else "web_loi"
         self._loi(id_, msg)
         self._hong = True
-        if self._tab is not None:
-            tab, self._tab = self._tab, None
-            self._o[0] = None
-            threading.Thread(target=tab.dong, daemon=True).start()
+        self._bo_tab()
 
     # ---- trình duyệt
     def _mo(self):
@@ -913,7 +1106,13 @@ class LopWeb(Lop):
         r = self._tab.goi("Page.captureScreenshot", {"format": "png", "fromSurface": True, "captureBeyondViewport": False,
                                                      "optimizeForSpeed": True}, han=HAN_CHUP)
         t2 = time.time()
-        a = cv2.imdecode(np.frombuffer(base64.b64decode(r["data"]), np.uint8), cv2.IMREAD_UNCHANGED)
+        if not r.get("data"):
+            raise LoiWeb("trình duyệt không trả ảnh chụp (tab bị đóng?)")
+        try:
+            raw = base64.b64decode(r["data"])
+        except ValueError:
+            raise LoiWeb("ảnh chụp hỏng (base64)")
+        a = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED)
         if a is None:
             raise LoiWeb("ảnh chụp hỏng")
         if a.ndim == 2:
@@ -936,27 +1135,29 @@ except Exception:
 
 # ======================================================================== từ điển cho AI ====
 def tu_dien_web():
-    """hợp đồng ngắn (≤ 900 ký tự) cho AI"""
+    """hợp đồng ngắn (≤ 2200 ký tự — ai/tu_dien.TOI_DA_WEB) cho AI. 1.2.23 (I-17): ví dụ chỉ dùng chỗ giữ (P.co, P.dam, P.ease…), không số thẩm mỹ.
+    1.2.23 (I-21): S3D ghi đủ chữ ký tham số BẮT BUỘC của web-lib/studio3d.js (fov/z/den, mauCanh, dam/mau/dong…) — không giá trị mẫu."""
     return (
         "LỚP web: HTML/CSS/SVG tự viết, nền trong suốt.\n"
         '{"kieu":"web","t0":2,"t1":6,"noi_dung":{"html":"lop-rieng/x.html"|"ma":"<html>…","props":{}},"vi_tri":{"anchor":"mc","x":.5,"y":.4,"w":.9,"h":.3}}\n'
         "Trang = hộp w×h; có: --mau-nhan --mau-nhan2 --mau-sang --mau-toi, --font-tieu-de --font-nhan --font-phu-de --font-than, "
         "--W --H; window.PROPS (\"kho:<id>\"→URL tệp). CSS animation/el.animate tự tua. "
         "window.veTai(t,dur) (giây từ t0) đặt trạng thái: hàm thuần, không mạng. Chữ tràn hộp → lỗi. "
-        "3D: CSS transform perspective()/rotateX/rotateY/translateZ, transform-style:preserve-3d — chồng thẻ phối cảnh, lật, xoay, parallax nhiều lớp đều chụp đúng từng khung. "
-        "3D THẬT: viết `THREE` là máy tiêm sẵn three.js (r152, window.THREE, WebGL phần mềm): vật thể, thẻ/ảnh/B-roll trong không gian (PlaneGeometry + TextureLoader(PROPS.anh) / VideoTexture), "
-        "camera bay, ánh sáng, đổ bóng; renderer {alpha:true, preserveDrawingBuffer:true}, vẽ trong veTai(t). B-roll/video nguồn làm texture: props {clip:\"kho:<id video>\"|\"nguon:0\"|đường dẫn} "
-        "→ máy tự chuyển webm, trang dùng <video src=PROPS.clip muted preload=auto> + THREE.VideoTexture; veTai async: await loadeddata; v.currentTime=t; await seeked; tex.needsUpdate=true; render; return t. "
-        "Ảnh: PROPS \"kho:<id anh>\" → URL, TextureLoader. "
-        "Tay cầm S3D (viết S3D là có): const c=S3D.canh({z:7}); const v=S3D.video(PROPS.clip); const man=S3D.the({w:2.4,h:4.26,tex:v.tex,day:0.1}); c.scene.add(man); "
-        "const t1=S3D.chu('AI edit',{co:120,mau:'nhan'}); veTai=async(t)=>{await v.tua(t); S3D.quay(man,{y:Math.sin(t)*20}); c.cam.position.x=Math.sin(t*.5); c.ve(); return t}. "
-        "S3D.the({anh:URL}|{mau:'sang'}), S3D.chu(text,{font:'tieu-de'|'nhan',co,mau,dam,vien}), S3D.ease(ten,u).\n"
-        "<svg width=300 height=200><path id=p d='M0 190L100 120L300 20' pathLength=1 fill=none stroke='var(--mau-nhan)' stroke-width=8 stroke-dasharray=1 /></svg>\n"
-        "<b id=n style='font:900 120px var(--font-tieu-de);color:var(--mau-sang)'></b>\n"
-        "<script>const e=u=>1-(1-u)**3;\n"
-        "veTai=(t,d)=>{const u=e(Math.min(t/1.5,1));\n"
+        "3D: CSS perspective()/rotateX/rotateY/translateZ + transform-style:preserve-3d — chụp đúng từng khung. "
+        "3D THẬT: viết `THREE` là có three.js (r152, WebGL phần mềm): vật thể, thẻ/ảnh/B-roll trong không gian (PlaneGeometry + TextureLoader / VideoTexture), "
+        "camera, ánh sáng; renderer {alpha:true, preserveDrawingBuffer:true}, vẽ trong veTai(t). Video làm texture: props {clip:\"kho:<id>\"|\"nguon:0\"|đường dẫn} "
+        "(thêm \"@a-b\" = đoạn a→b giây của nguồn, trang tua 0..b−a; nguồn dài không ghi đoạn → chỉ 0..hết lớp) "
+        "→ máy chuyển webm; <video src=PROPS.clip muted preload=auto> + VideoTexture; veTai async: await loadeddata; v.currentTime=t; await seeked; tex.needsUpdate=true; render; return t. "
+        "S3D (viết S3D là có; thiếu tham số → lỗi lớp web, máy không tự chọn): c=S3D.canh({fov,z,den:[{loai:nen|huong|diem,mau,manh,vi_tri}]|sang:false}); "
+        "v=S3D.video(PROPS.clip); m=S3D.the({w,h,mau|anh|tex:v.tex,day,mauCanh nếu day>0}); c.scene.add(m); "
+        "S3D.chu(text,{font,co,dam,mau,dong nếu nhiều dòng,vien+mauVien}); veTai=async t=>{await v.tua(t); S3D.quay(m,{y}); c.ve(); return t}; S3D.ease(ten,u).\n"
+        "Khung mẫu — P=PROPS; MỌI số/chữ/kiểu là chỗ giữ do AI lấy từ quyết định kênh, không chép số; số theo ngôn ngữ video P.ngon_ngu:\n"
+        "<svg width=100% height=100%><path id=p pathLength=1 fill=none stroke='var(--mau-nhan)' stroke-dasharray=1 /></svg>\n"
+        "<b id=n style='font-family:var(--font-tieu-de);color:var(--mau-sang)'></b>\n"
+        "<script>const P=PROPS;p.setAttribute('d',P.duong);p.style.strokeWidth=P.net;n.style.fontSize=P.co+'px';n.style.fontWeight=P.dam;\n"
+        "veTai=(t,d)=>{const u=S3D.ease(P.ease,Math.min(t/P.dai,1));\n"
         " p.style.strokeDashoffset=1-u;\n"
-        " n.textContent=Math.round(PROPS.so*u).toLocaleString('vi')}</script>"
+        " n.textContent=Math.round(P.so*u).toLocaleString(P.ngon_ngu)}</script>"
     )
 
 

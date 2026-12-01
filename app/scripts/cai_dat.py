@@ -31,8 +31,104 @@ def chay(c, **kw):
     return subprocess.run(c, **kw)
 
 
+def ghi_json_nguyen_tu(p, d):
+    """1.2.23 (C-17): ghi tệp tạm cạnh đích + fsync rồi os.replace — mất điện / ổ đầy giữa chừng không để lại cau-hinh.json cụt.
+    Lỗi ghi → OSError (nơi gọi báo người dùng), tệp tạm được dọn."""
+    tam = f"{p}.{os.getpid()}.tam"
+    try:
+        with open(tam, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tam, p)
+    finally:
+        if os.path.exists(tam):
+            try:
+                os.remove(tam)
+            except OSError:
+                pass
+
+
+def co_font(kho):
+    """1.2.23 (D-01): kho có ít nhất một tệp font (.ttf/.otf) trong <kho>/fonts — không chỉ có thư mục. Khách tự làm rỗng fonts/
+    (hoặc lần dựng kho cũ mất mạng để lại fonts/ rỗng) thì bước dựng kho chạy lại."""
+    d = os.path.join(os.path.expanduser(kho), "fonts")
+    try:
+        return any(f.lower().endswith((".ttf", ".otf")) and not f.startswith(".") for f in os.listdir(d))
+    except OSError:
+        return False
+
+
+def _doc_dict(p):
+    """→ dict trong tệp JSON p. Thiếu tệp → FileNotFoundError; rỗng / cụt / không phải object → ValueError."""
+    with open(p, encoding="utf-8-sig") as f:
+        d = json.load(f)
+    if not isinstance(d, dict):
+        raise ValueError(f"nội dung là {type(d).__name__}, không phải object")
+    return d
+
+
+def _vot_duong(tho, khoa):
+    """vớt `"<khoa>": "<đường>"` từ tệp cấu hình hỏng (giữ đường kho / bộ quà khách đã có) — chỉ nhận khi thư mục còn tồn tại"""
+    import re
+    m = re.search(r'"' + khoa + r'"\s*:\s*"((?:[^"\\]|\\.)*)"', tho)
+    if not m:
+        return ""
+    try:
+        d = json.loads('"' + m.group(1) + '"')
+    except ValueError:
+        return ""
+    return d if d and os.path.isdir(os.path.expanduser(d)) else ""
+
+
+def doc_cau_hinh(p, mau):
+    """1.2.23 (C-17): đọc cau-hinh.json mà không bao giờ làm bộ cài chết.
+    - chưa có → dựng từ cau-hinh.mau.json (ghi nguyên tử);
+    - hỏng (rỗng, cụt vì mất điện / ổ đầy, sai dạng) → đổi tên thành cau-hinh.json.hong-<ngày-giờ> (giữ để đối chiếu), dựng lại từ mẫu,
+      vớt lại kho.duong_dan / kho.bo_mua nếu đọc được và thư mục còn, in rõ cho người dùng.
+    → dict cấu hình (đã ghi xuống đĩa nếu phải dựng lại)."""
+    try:
+        return _doc_dict(p)
+    except FileNotFoundError:
+        hong, tho = None, ""
+    except (OSError, ValueError) as e:                          # JSONDecodeError là ValueError
+        hong = e
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                tho = f.read()
+        except OSError:
+            tho = ""
+    try:
+        cfg = _doc_dict(mau)
+    except (OSError, ValueError) as e:
+        print(f"  ! không đọc được cau-hinh.mau.json ({type(e).__name__}) — dựng cấu hình trống")
+        cfg = {}
+    if hong is not None:
+        import time
+        luu = f"{p}.hong-{time.strftime('%Y%m%d-%H%M%S')}"
+        try:
+            os.replace(p, luu)
+            print(f"  ! cau-hinh.json hỏng ({type(hong).__name__}: {str(hong)[:120]}) — đã cất bản hỏng thành {os.path.basename(luu)},"
+                  " dựng lại từ mẫu.")
+        except OSError as e:
+            print(f"  ! cau-hinh.json hỏng ({type(hong).__name__}) và không cất được bản hỏng ({e}) — ghi đè bằng bản dựng lại từ mẫu.")
+        if not isinstance(cfg.get("kho"), dict):
+            cfg["kho"] = {}
+        kho = cfg["kho"]
+        for k in ("duong_dan", "bo_mua"):
+            v = _vot_duong(tho, k)
+            if v:
+                kho[k] = v
+                print(f"  giữ lại kho.{k} từ bản hỏng: {v}")
+    ghi_json_nguyen_tu(p, cfg)
+    return cfg
+
+
 def main():
     sys.stdout.reconfigure(line_buffering=True)   # in xen kẽ đúng thứ tự với lệnh con
+    if platform.system() not in ("Windows", "Darwin"):   # 1.2.23 (C-07, quyết định anh 14/11): Linux CHƯA hỗ trợ — báo rõ, không chặn
+        print("! Linux chưa được hỗ trợ chính thức — Studio chỉ hỗ trợ Windows và macOS. Vẫn thử cài theo yeu-cau-linux.txt, "
+              "nhưng không bảo đảm chạy được (chưa có bộ cài, chưa hỗ trợ CapCut).")
     buoc("Kiểm ffmpeg")
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         print("  THIẾU ffmpeg. Cài rồi chạy lại:")
@@ -71,20 +167,30 @@ def main():
         yc = os.path.join(SKILL, "yeu-cau-win.txt")
     if chay([uv, "pip", "install", "--python", PY, "-r", yc]).returncode:
         return 1
+    if WIN:                                   # 1.2.22: rapidocr kéo onnxruntime (CPU) đè DirectML → cài lại DirectML, tách người chạy trên card
+        chay([uv, "pip", "install", "--python", PY, "--reinstall", "--no-deps", "onnxruntime-directml"])
 
     buoc("Tải trước model nhận giọng (~1,5 GB, một lần)")
     tai = "from faster_whisper import WhisperModel; WhisperModel('mobiuslabsgmbh/faster-whisper-large-v3-turbo', device='cpu', compute_type='int8')"
-    chay([PY, "-c", tai])                     # 1.2.19 (E1): lõi 1.3 dùng faster-whisper trên MỌI hệ (Mac M1+ trước đây chỉ tải mlx → không dựng được)
-    if MAC_ARM:
-        chay([PY, "-c", "import mlx_whisper, huggingface_hub as h; h.snapshot_download('mlx-community/whisper-large-v3-turbo')"])
+    # 1.2.19 (E1): faster-whisper trên MỌI hệ. 1.2.23 (C-10): bỏ bước tải thêm model mlx ~1,6 GB cho Mac Apple Silicon (không ai dùng).
+    if chay([PY, "-c", tai]).returncode:
+        print("  ! Chưa tải được model nhận giọng (thường do mạng chập chờn / proxy chặn huggingface.co). Không sao — lần dựng đầu sẽ tự"
+              " tải lại; hoặc chạy lại cai_dat.py khi mạng ổn.")
 
     buoc("Cấu hình máy (cau-hinh.json)")
     p = os.path.join(SKILL, "cau-hinh.json")
     mau = os.path.join(SKILL, "cau-hinh.mau.json")
-    if not os.path.exists(p) and os.path.exists(mau):     # lần cài đầu: tạo từ mẫu; cập nhật về sau không đụng file này
-        shutil.copy(mau, p)
-    cfg = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
-    kho = cfg.setdefault("kho", {})
+    # lần cài đầu: tạo từ mẫu; cập nhật về sau không đụng file này. 1.2.23 (C-17): tệp hỏng không làm chết bộ cài / "Tự sửa tất cả"
+    try:
+        cfg = doc_cau_hinh(p, mau)
+    except OSError as e:
+        print(f"  ✗ Không ghi được cau-hinh.json ({type(e).__name__}: {e}) — ổ đầy hoặc thư mục skill bị khoá. Giải phóng ổ rồi chạy lại.")
+        return 1
+    if not isinstance(cfg.get("kho"), dict):
+        cfg["kho"] = {}
+    kho = cfg["kho"]
+    if not isinstance(kho.get("duong_dan"), str):
+        kho["duong_dan"] = ""
     mac_dinh = os.path.expanduser("~/Videos/VideoKit-Free" if WIN else "~/Movies/VideoKit-Free")
     kem = os.path.join(SKILL, "tai-nguyen")
     if not kho.get("duong_dan") or not os.path.isdir(os.path.expanduser(kho["duong_dan"])):
@@ -100,9 +206,13 @@ def main():
                 shutil.copytree(kem, dich, dirs_exist_ok=True)   # CHÉP (không chuyển, không xoá kho đi kèm)
                 print(f"  đã chép kho tài nguyên đi kèm ra {dich}")
         kho["duong_dan"] = dich
-        json.dump(cfg, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        try:
+            ghi_json_nguyen_tu(p, cfg)
+        except OSError as e:
+            print(f"  ✗ Không ghi được cau-hinh.json ({type(e).__name__}: {e}) — ổ đầy? Giải phóng ổ rồi chạy lại.")
+            return 1
     print(f"  kho: {kho['duong_dan']}")
-    if not os.path.isdir(os.path.join(os.path.expanduser(kho["duong_dan"]), "fonts")):
+    if not co_font(kho["duong_dan"]):
         buoc("Dựng kho tài nguyên sạch bản quyền (~8 phút, ~240 MB, chỉ làm 1 lần)")
         print("  Font miễn phí OFL tải từ Google Fonts; tiếng động, nhạc, nền lưới, LUT tự tổng hợp — không lấy của ai.")
         if chay([PY, os.path.join(SKILL, "scripts", "dung_kho.py"), os.path.expanduser(kho["duong_dan"])]).returncode:
@@ -116,9 +226,11 @@ def main():
         print("  → Không bắt buộc. Tải về sau rồi nói với Claude: \"tìm bộ tài nguyên quà tặng\".")
 
     buoc("Font tĩnh cho phụ đề và bộ phong cách")
-    chay([PY, os.path.join(SKILL, "scripts", "tao_font_tinh.py")])
+    if chay([PY, os.path.join(SKILL, "scripts", "tao_font_tinh.py")]).returncode:
+        print("  ! Tạo font tĩnh chưa xong (lỗi in ngay trên) — không chặn cài; chạy lại cai_dat.py để thử lại.")
     buoc("Bản đồ kho (để tra nhạc/tiếng động theo mood)")
-    chay([PY, os.path.join(SKILL, "scripts", "ban_do_kho.py"), "lap"], stdout=subprocess.DEVNULL)
+    if chay([PY, os.path.join(SKILL, "scripts", "ban_do_kho.py"), "lap"], stdout=subprocess.DEVNULL).returncode:
+        print("  ! Lập bản đồ kho chưa xong (lỗi in ngay trên) — trình duyệt Kho trong Studio có thể thiếu mục; chạy lại cai_dat.py.")
 
     buoc("Báo cáo máy")
     chay([PY, os.path.join(SKILL, "scripts", "nen_tang.py")])

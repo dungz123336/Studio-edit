@@ -25,7 +25,9 @@ if not exist "%STUDIO_SYSTEM_PYTHON%" (
 )
 echo Thiet lap Studio bang CPython he thong da cai.
 echo Giu nguyen moi truong app\.venv hien co.
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0bootstrap.ps1" -SystemPython "%STUDIO_SYSTEM_PYTHON%"
+rem Windows PowerShell must rebuild its own module paths when started from PowerShell 7.
+set "PSModulePath="
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -File "%~dp0bootstrap.ps1" -SystemPython "%STUDIO_SYSTEM_PYTHON%"
 set "STUDIO_EXIT=%errorlevel%"
 if not "%STUDIO_EXIT%"=="0" (
   echo.

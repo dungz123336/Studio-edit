@@ -16,7 +16,7 @@ query: dict {tên: giá trị} (đã urldecode) hoặc chuỗi query. headers: d
   /api/kho/file?id=&kieu=goc|nghe|thu       file gốc (Range) · nghe thử (mp3) · xem thử (mp4 480p 4 s)
   /api/kho/nghe?id= · /api/kho/thu?id=      tắt của file?kieu=
   /api/kho/xem-truoc?id=                    ảnh xem trước (tạo lười), 404 nếu loại không có
-  /api/kho/lap[?ep=1]                       SSE text/event-stream tiến độ (chạy thread, 1 lần một lúc)
+  /api/kho/lap[?ep=1]                       SSE text/event-stream tiến độ (chạy thread, 1 lần một lúc); ?huy=1 → huỷ (JSON)
   /api/kho/thong-ke                         thống kê (JSON)
   /api/kho/hieu-ung[?sinh=1&ep=1]           danh sách hiệu ứng engine (JSON); sinh=1 dựng nếu thiếu
   /api/kho/hieu-ung/file?id=&kieu=mp4|json|jpg|png
@@ -35,7 +35,9 @@ MIME = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".aac": "audio/aac", ".m4a": 
         ".txt": "text/plain; charset=utf-8", ".pdf": "application/pdf", ".xmp": "application/xml", ".lrtemplate": "text/plain; charset=utf-8", ".dng": "image/x-adobe-dng"}
 KHUC = 256 * 1024
 _lap_khoa = threading.Lock()
-_lap_dang = {"chay": False, "nghe": []}       # nghe: list[queue] các client SSE đang theo dõi
+_lap_dang = {"chay": False, "nghe": [],         # nghe: list[queue] các client SSE đang theo dõi
+             "luong": None, "huy": None,        # 1.2.23 (T4-07): luồng lập + cờ huỷ (threading.Event)
+             "bat_dau": 0.0, "luc_tien_do": 0.0, "ten": "", "i": 0, "n": 0}   # nhịp tim: lần báo tiến độ cuối
 _xt_khoa = {}                                  # id → Lock (tránh 2 request cùng tạo 1 xem trước)
 _xt_khoa_chinh = threading.Lock()
 
@@ -118,93 +120,270 @@ def _xem_truoc(muc, ep=False):
 
 
 # ----------------------------------------------------------------------------- làm nóng xem trước âm thanh ở nền
-_nong = {"chay": False, "con": 0}
+_nong = {"chay": False, "con": 0, "ly_do": "", "nghi_den": 0.0, "loi": 0, "loi_cuoi": ""}
+CHO_NONG_TOI_DA = 600     # T4-14: chờ (RAM thấp / đang lập) quá ngần này giây → thôi vòng này, ghi lý do; lần /api/kho/ds sau chạy lại
+NGHI_SAU_TAM_DUNG = 300   # T4-14: vừa tạm dừng thì không khởi động lại sớm hơn ngần này giây
+
+
+def _nguong_ram_gb():
+    """T4-14: ngưỡng RAM trống để làm nóng = 10 % tổng RAM, trong [0,5 ; 1,5] GB (Mac 8 GB hay báo free+inactive < 1,5 GB dù máy rảnh)"""
+    try:
+        return max(0.5, min(1.5, 0.10 * float(chung.ram_tong_gb())))
+    except Exception:
+        return 1.0
 
 
 def lam_nong_am(so_luong=1):
-    """sinh dần dạng sóng nhạc/sfx còn thiếu ở nền (1 luồng, nhường máy: nghỉ khi RAM trống < 1,5 GB, nghỉ khi đang lập)
+    """sinh dần dạng sóng nhạc/sfx còn thiếu ở nền (1 luồng, nhường máy: nghỉ khi RAM trống thấp, nghỉ khi đang lập)
     để UI không phải chờ. Gọi nhiều lần vô hại (chỉ 1 vòng chạy một lúc); mục lỗi sẽ được thử lại ở lần gọi sau.
-    1.2.21: cấu hình v3.kho.lam_nong = false → không chạy (máy yếu / kho lớn)."""
+    1.2.21: cấu hình v3.kho.lam_nong = false → không chạy (máy yếu / kho lớn).
+    1.2.23 (T4-14): chờ có trần CHO_NONG_TOI_DA — quá thì dừng vòng, ghi _nong['ly_do'] (thống kê hiện), cờ hạ; lần sau gọi lại được
+    (sau NGHI_SAU_TAM_DUNG). Ngưỡng RAM theo tỉ lệ tổng RAM. Lỗi tạo xem trước được đếm + giữ câu cuối (không nuốt im)."""
     try:
         from kho import lich_su as _lsc
         if not _lsc.cau_hinh_kho().get("lam_nong", True):
             return
-    except Exception:
-        pass
+    except Exception as ex:
+        _nong["loi_cuoi"] = f"không đọc được cấu hình kho: {type(ex).__name__}: {ex}"
     with _lap_khoa:
-        if _nong["chay"]:
+        if _nong["chay"] or time.time() < _nong.get("nghi_den", 0):
             return
-        _nong["chay"] = True
+        _nong.update(chay=True, ly_do="")
 
     def chay():
         try:
             d = os.path.join(chung.duong("kho_chi_muc"), "xem-truoc")
             thieu = [m for m in tim.tat_ca() if m["loai"] in ("nhac", "sfx") and not os.path.isfile(os.path.join(d, m["id"] + ".png"))]
             _nong["con"] = len(thieu)
+            nguong = _nguong_ram_gb()
             for m in thieu:
-                while _lap_dang["chay"] or chung.ram_trong_gb() < 1.5:
+                t_cho = time.time()
+                while True:
+                    dang_lap = _lap_dang["chay"]
+                    ram = chung.ram_trong_gb()
+                    if not dang_lap and ram >= nguong:
+                        break
+                    if time.time() - t_cho > CHO_NONG_TOI_DA:
+                        _nong["ly_do"] = ("tạm dừng vì đang lập chỉ mục" if dang_lap else
+                                          f"tạm dừng vì RAM trống thấp ({ram:.1f} GB < {nguong:.1f} GB)") + \
+                                         f" — còn {_nong['con']} dạng sóng sẽ tạo lười khi xem"
+                        _nong["nghi_den"] = time.time() + NGHI_SAU_TAM_DUNG
+                        return
                     time.sleep(3)
                 try:
                     _xem_truoc(m)
-                except Exception:
+                except Exception as ex:
+                    _nong["loi"] = _nong.get("loi", 0) + 1
+                    _nong["loi_cuoi"] = f"{m.get('id')}: {type(ex).__name__}: {ex}"[:200]
                     time.sleep(1)
                 _nong["con"] -= 1
                 time.sleep(0.05)
+        except Exception as ex:
+            _nong["ly_do"] = f"làm nóng dừng vì lỗi: {type(ex).__name__}: {ex}"[:200]
+            _nong["nghi_den"] = time.time() + NGHI_SAU_TAM_DUNG
         finally:
-            _nong["chay"] = False
+            with _lap_khoa:
+                _nong["chay"] = False
     threading.Thread(target=chay, daemon=True, name="kho-lam-nong").start()
 
 
+# ----------------------------------------------------------------------------- sinh hiệu ứng engine ở nền (T4-15)
+CHO_HIEU_UNG_GIAY = 90    # request /api/kho/hieu-ung chờ lượt sinh tối đa ngần này giây rồi trả danh sách hiện có + "dang_sinh"
+_hu = {"chay": False, "i": 0, "n": 0, "ten": "", "loi": "", "xong": None, "bat_dau": 0.0}
+
+
+def sinh_hieu_ung_nen(ep=False):
+    """T4-15: sinh toàn bộ hiệu ứng engine trong MỘT luồng nền (khoá: một lượt một lúc). Gọi khi đang sinh → trả Event của lượt đang
+    chạy (không sinh song song đè cùng tệp). → threading.Event đặt khi xong. Lỗi ghi vào _hu['loi'] (trả trong /api/kho/hieu-ung)."""
+    with _lap_khoa:
+        if _hu["chay"] and _hu["xong"] is not None:
+            return _hu["xong"]
+        ev = threading.Event()
+        _hu.update(chay=True, i=0, n=0, ten="", loi="", xong=ev, bat_dau=time.time())
+
+    def td(i, n, ten):
+        _hu.update(i=i, n=n, ten=ten)
+
+    def chay():
+        try:
+            hieu_ung.sinh(ep=ep, tien_do=td)
+        except Exception as ex:
+            _hu["loi"] = f"Sinh hiệu ứng lỗi: {type(ex).__name__}: {ex}"[:300]
+            chung.log(None, "(kho: " + _hu["loi"] + ")")
+        finally:
+            with _lap_khoa:
+                _hu["chay"] = False
+            ev.set()
+    threading.Thread(target=chay, daemon=True, name="kho-sinh-hieu-ung").start()
+    return ev
+
+
+def _tinh_trang_hieu_ung():
+    """{"dang_sinh": {i, n, ten, giay}, "chu"} khi đang sinh; {"loi": …} khi lượt sinh trước lỗi; {} khi không có gì"""
+    ra = {}
+    if _hu["chay"]:
+        ra["dang_sinh"] = {"i": _hu["i"], "n": _hu["n"], "ten": _hu["ten"], "giay": round(time.time() - _hu["bat_dau"], 1)}
+        ra["chu"] = f"Đang dựng hiệu ứng mẫu {_hu['i']}/{_hu['n'] or '?'} — mở lại tab sau ít phút để thấy đủ."
+    if _hu.get("loi"):
+        ra["loi"] = _hu["loi"]
+    return ra
+
+
 # ----------------------------------------------------------------------------- lập (SSE)
+KET_GIAY = 300            # T4-07: lập không báo tiến độ quá ngần này giây → coi là kẹt (thống kê báo, bấm Lập lại sẽ huỷ bản kẹt)
+HUY_CHO_GIAY = 30         # T4-07: huỷ → chờ luồng lập thoát tối đa ngần này giây, quá thì bỏ rơi (nó không ghi gì thêm sau cờ huỷ)
+
+
 def _sse(ev, data):
     return f"event: {ev}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
 
 
-def _chay_lap(ep):
+def _phat_lap(ev, d):
+    for q in list(_lap_dang["nghe"]):
+        try:
+            q.put_nowait((ev, d))
+        except Exception:
+            pass
+
+
+def _ha_co_lap(th=None):
+    """hạ cờ lập (chỉ khi luồng giữ cờ là `th`, hoặc th=None). Gọi khi đã giữ _lap_khoa."""
+    if th is None or _lap_dang.get("luong") is th:
+        _lap_dang.update(chay=False, luong=None, huy=None)
+
+
+def _don_lap_chet():
+    """T4-07: luồng lập đã chết (bị giết, lỗi ngoài try) mà cờ còn True → tự hạ cờ. Gọi khi đã giữ _lap_khoa."""
+    th = _lap_dang.get("luong")
+    if _lap_dang["chay"] and th is not None and not th.is_alive():
+        _ha_co_lap(th)
+
+
+def _tinh_trang_lap():
+    """→ dict cho thống kê: dang_lap, lap{bat_dau, dung_im_giay, dang_o, i, n, ket, loi}"""
+    with _lap_khoa:
+        _don_lap_chet()
+        chay = _lap_dang["chay"]
+        bay = time.time()
+        im = round(bay - (_lap_dang.get("luc_tien_do") or bay), 1) if chay else 0
+        tt = {"bat_dau": _lap_dang.get("bat_dau") or 0, "dung_im_giay": im, "dang_o": _lap_dang.get("ten") or "",
+              "i": _lap_dang.get("i") or 0, "n": _lap_dang.get("n") or 0, "ket": bool(chay and im > KET_GIAY)}
+    if tt["ket"]:
+        tt["loi"] = (f"Lập chỉ mục đang kẹt ở «{tt['dang_o'] or '…'}» đã {int(im // 60)} phút (ổ mạng / tệp chưa tải về?) — "
+                     "bấm Lập lại để huỷ bản kẹt và lập lại (hoặc /api/kho/lap?huy=1).")
+    # kẹt → báo KHÔNG còn đang lập để giao diện mở lại nút Lập (bấm sẽ huỷ bản kẹt rồi lập mới)
+    return {"dang_lap": bool(chay and not tt["ket"]), "lap": tt}
+
+
+def huy_lap(cho=HUY_CHO_GIAY):
+    """T4-07: đặt cờ huỷ cho lần lập đang chạy; chờ luồng thoát ≤ `cho` giây. Luồng kẹt trong lệnh đọc ổ (không ngắt được) → bỏ rơi:
+    hạ cờ để lập lại được, luồng đó tự thoát khi lệnh trả về và không ghi thêm gì (lap kiểm cờ huỷ). → dict JSON."""
+    with _lap_khoa:
+        _don_lap_chet()
+        if not _lap_dang["chay"]:
+            return {"ok": True, "dang_lap": False, "chu": "Không có lần lập chỉ mục nào đang chạy."}
+        ev, th = _lap_dang.get("huy"), _lap_dang.get("luong")
+    if ev is not None:
+        ev.set()
+    if th is not None:
+        th.join(timeout=max(0.0, cho))
+    if th is not None and th.is_alive():
+        chu = (f"Lần lập chỉ mục bị kẹt (luồng không phản hồi sau {cho:.0f} s, thường do ổ mạng / tệp chưa tải về) — đã bỏ qua nó; "
+               "phần đã đo trước đó vẫn giữ, bấm Lập để lập lại.")
+        with _lap_khoa:                                   # phát + hạ cờ trong cùng khoá: lần lập mới bắt đầu ngay sau không nhận nhầm 'het'
+            if _lap_dang.get("luong") is th:
+                _phat_lap("loi", {"loi": chu, "huy": True})
+                _phat_lap("het", {})
+                _ha_co_lap(th)
+        return {"ok": True, "bo_roi": True, "chu": chu}
+    return {"ok": True, "chu": "Đã huỷ lập chỉ mục — phần đã đo được giữ."}
+
+
+def _chay_lap(ep, huy):
+    """luồng lập chỉ mục. T4-07 (vòng 2): chỉ phát sự kiện SSE / cập nhật nhịp tim / hạ cờ khi CÒN là luồng giữ cờ
+    (_lap_dang['luong'] is luồng này). Luồng đã bị huy_lap bỏ rơi mà tỉnh lại muộn thì im lặng — không gửi 'Đã huỷ' / 'het'
+    vào hàng nghe của lần lập MỚI (trước đây SSE của lần mới nhận 'het' rồi đóng trong khi lần mới vẫn chạy)."""
     from kho import lap as lap_mod
+    last = [0.0]
+    toi = threading.current_thread()
 
     def phat(ev, d):
-        for q in list(_lap_dang["nghe"]):
-            try:
-                q.put_nowait((ev, d))
-            except Exception:
-                pass
-    last = [0.0]
+        with _lap_khoa:
+            if _lap_dang.get("luong") is toi:
+                _phat_lap(ev, d)
+                return True
+        return False
 
     def td(i, n, ten):
         t = time.time()
+        with _lap_khoa:
+            if _lap_dang.get("luong") is not toi:               # luồng bị bỏ rơi: không làm "tươi" nhịp tim của lần lập khác
+                return
+            _lap_dang.update(luc_tien_do=t, ten=ten, i=i, n=n)   # T4-07: nhịp tim cho thống kê (dung_im_giay)
         if n and i < n and t - last[0] < 0.15:
             return
         last[0] = t
         phat("tien_do", {"i": i, "n": n, "ten": ten})
     try:
-        if ep:                                   # 1.2.21: lập ép = bỏ toàn bộ bảng muc (nghĩa AI trong ai_nghia vẫn giữ, lap gắn lại theo dấu)
-            try:
-                from kho import csdl
-                csdl.xoa_muc(list(csdl.ids_muc()))
-            except Exception:
-                pass
-        tk = lap_mod.lap(tien_do=td)
+        # 1.2.23 (K-18): lập ép KHÔNG xoá bảng muc trước — lap đo lại mọi tệp, ghi đè theo lô (cùng id), cuối cùng mới xoá mục mất.
+        tk = lap_mod.lap(tien_do=td, bo_qua_cache=ep, huy=huy)
         tim.nap_lai()
-        phat("xong", tk)
-        lam_nong_am()
+        if phat("xong", tk):
+            for c in tk.get("canh_bao") or []:                   # T4-08/K-09: ổ chưa cắm, quét lỗi, tệp quá hạn — hiện cho người dùng
+                phat("loi", {"loi": c, "canh_bao": True})
+            lam_nong_am()
+    except lap_mod.LapBiHuy:
+        try:
+            tim.nap_lai()
+        except Exception as ex:
+            phat("tien_do", {"i": 0, "n": 0, "ten": f"(chưa nạp lại được danh mục: {type(ex).__name__})"})
+        phat("loi", {"loi": "Đã huỷ lập chỉ mục — phần đã đo được giữ, không xoá gì; bấm Lập để làm tiếp phần còn lại.", "huy": True})
     except Exception as ex:
-        phat("loi", {"loi": f"{type(ex).__name__}: {ex}"})
+        chu = f"Lập chỉ mục lỗi: {type(ex).__name__}: {ex} — phần đã đo trước lúc lỗi vẫn được giữ."
+        if not phat("loi", {"loi": chu}):                        # luồng đã bị bỏ rơi: không còn ai nghe → ghi nhật ký, không nuốt im
+            chung.log(None, f"(kho: lần lập chỉ mục đã bị bỏ rơi kết thúc với lỗi — {chu})")
     finally:
         with _lap_khoa:
-            _lap_dang["chay"] = False
-        phat("het", {})
+            if _lap_dang.get("luong") is toi:
+                _phat_lap("het", {})
+                _ha_co_lap(toi)
+
+
+def _sse_mot_lan(*su_kien):
+    def gen():
+        for ev, d in su_kien:
+            yield _sse(ev, d)
+    return 200, "text/event-stream; charset=utf-8", gen(), {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
 
 def _lap_sse(q):
+    if q.get("huy") in ("1", "true"):                         # T4-07: /api/kho/lap?huy=1
+        return _json(huy_lap())
+    ep = q.get("ep") in ("1", "true")
+    if _tinh_trang_lap()["lap"]["ket"]:                       # bản đang chạy kẹt → huỷ / bỏ rơi rồi lập mới
+        huy_lap(cho=5)
+    with _lap_khoa:
+        dang = _lap_dang["chay"]
+    if ep and not dang:                                       # K-18: lập ép đo lại cả kho — không chạy khi Studio đang dựng video
+        try:
+            from kho import gan_nghia as _gn
+            s, mo_ta = _gn.studio_dang_dung()
+        except Exception as ex:
+            s, mo_ta = None, f"{type(ex).__name__}: {ex}"
+        if s:
+            return _sse_mot_lan(("bat_dau", {"moi": False}),
+                                ("loi", {"loi": f"Studio đang dựng video ({mo_ta}) — lập ép (đo lại toàn bộ kho) để sau khi dựng xong; "
+                                                "bấm Lập thường vẫn được."}), ("het", {}))
     hang = queue.Queue()
     with _lap_khoa:
+        _don_lap_chet()
         _lap_dang["nghe"].append(hang)
         moi = not _lap_dang["chay"]
         if moi:
-            _lap_dang["chay"] = True
-    if moi:
-        threading.Thread(target=_chay_lap, args=(q.get("ep") in ("1", "true"),), daemon=True).start()
+            huy = threading.Event()
+            th = threading.Thread(target=_chay_lap, args=(ep, huy), daemon=True, name="kho-lap")
+            _lap_dang.update(chay=True, luong=th, huy=huy, bat_dau=time.time(), luc_tien_do=time.time(), ten="", i=0, n=0)
+            th.start()
 
     def gen():
         try:
@@ -262,9 +441,12 @@ def _gan_nghia_sse(q):
             r = GN.chay(ngan_sach=ns, in_ra=lambda s: phat("dong", {"chu": s}))
             try:
                 tim.nap_lai()
-            except Exception:
-                pass
-            phat("xong", {"gan": r.get("gan", 0), "usd": r.get("usd", 0)})
+            except Exception as ex:
+                phat("dong", {"chu": f"(chưa nạp lại được danh mục kho: {type(ex).__name__}: {ex})"})
+            if r.get("dung"):                       # 1.2.23 (K-10): dừng sớm (hết lượt / chưa đăng nhập / mạng / Studio đang dựng) → báo rõ, không 'Xong'
+                phat("loi", {"loi": r["dung"], "gan": r.get("gan", 0), "usd": r.get("usd", 0), "loai": r.get("loai_dung")})
+            else:
+                phat("xong", {"gan": r.get("gan", 0), "usd": r.get("usd", 0)})
         except Exception as ex:
             phat("loi", {"loi": f"{type(ex).__name__}: {ex}"})
         finally:
@@ -311,7 +493,7 @@ def xu_ly_day_du(duong, query=None, headers=None):
             return _json(r)
         if d == "/api/kho/tim":
             try:
-                n = max(1, min(60, int(q.get("n") or 12)))
+                n = max(1, min(3001, int(q.get("n") or 12)))      # 1.4.2 (L05-3): Studio phân trang 60/lần + xin thừa 1 để biết còn mục
                 nl = int(q["nl"]) if q.get("nl") else None
             except ValueError:
                 return _loi("n/nl phải là số")
@@ -375,15 +557,21 @@ def xu_ly_day_du(duong, query=None, headers=None):
                 tk["cau_hinh_kho"] = _lsc.cau_hinh_kho()
             except Exception:
                 pass
-            tk["dang_lap"] = _lap_dang["chay"]
+            tk.update(_tinh_trang_lap())                 # 1.2.23 (T4-07): dang_lap + lap{dung_im_giay, dang_o, ket, loi}
             tk["dang_lam_nong"] = _nong["chay"]; tk["xem_truoc_am_con"] = _nong.get("con", 0)
+            tk["lam_nong"] = {k: _nong.get(k) for k in ("ly_do", "loi", "loi_cuoi")}       # 1.2.23 (T4-14): vì sao tạm dừng / lỗi
             tk["hieu_ung"] = len(hieu_ung.danh_sach())
             return _json(tk)
         if d == "/api/kho/hieu-ung":
             ds = hieu_ung.danh_sach()
             if q.get("sinh") in ("1", "true") or (not ds and q.get("sinh") != "0"):
-                ds = hieu_ung.sinh(ep=q.get("ep") in ("1", "true"))
-            return _json({"tong": len(ds), "muc": ds})
+                # 1.2.23 (T4-15): sinh ở NỀN, một lần một lúc (nhiều request / nhiều cửa sổ dùng chung một lượt sinh); request chờ có hạn
+                ev = sinh_hieu_ung_nen(ep=q.get("ep") in ("1", "true"))
+                ev.wait(CHO_HIEU_UNG_GIAY)
+                ds = hieu_ung.danh_sach()
+            r = {"tong": len(ds), "muc": ds}
+            r.update(_tinh_trang_hieu_ung())
+            return _json(r)
         if d == "/api/kho/hieu-ung/file":
             kieu = q.get("kieu") or "mp4"
             if kieu not in ("mp4", "json", "jpg", "png"):

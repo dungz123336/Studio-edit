@@ -1,0 +1,47 @@
+{
+  "_doc": "Hồ sơ kênh — khuôn TRỐNG (1.2.23, Studio trắng: không mang gu của người bán). Mọi ô thẩm mỹ để trống = AI quyết theo video và kênh của chính người dùng; chỉ ghi điều người dùng đã chọn / đã duyệt.",
+  "kenh": {
+    "ten": "",
+    "seri": "",
+    "ngon_ngu": "vi"
+  },
+  "chu": {
+    "phu_de": "",
+    "title_to": "",
+    "bia": "",
+    "_doc": "Để trống = AI chọn font theo từng video (đủ dấu Việt). Người dùng muốn cố định thì ghi tên tệp font."
+  },
+  "mau": {
+    "nhan": "",
+    "_doc": "Để trống = chưa chọn; màu kênh lấy từ quyết định kênh / AI theo video. Chỉ ghi màu người dùng chọn."
+  },
+  "logo": {
+    "duong_dan": ""
+  },
+  "quay": {
+    "may": "",
+    "profile_mau": "thuong",
+    "_doc": "profile_mau = 'thuong' thì KHÔNG áp LUT (giữ màu gốc video). Đổi thành 'dlog' khi quay log mới dùng LUT."
+  },
+  "bia": {
+    "kieu": "",
+    "_doc": "Để trống = AI thiết kế bìa riêng theo anh-bia.md của hồ sơ (KHÔNG mượn kiểu bìa của người khác)."
+  },
+  "ban_giao": {
+    "thu_muc": "~/Downloads",
+    "moi_video_mot_thu_muc": true
+  },
+  "phong_cach": {
+    "_doc": "điền theo HOI.md hoặc học từ video / kênh của người dùng — để trống = AI quyết theo video",
+    "bo_3_mau": [],
+    "mau_nhan_sang": "",
+    "font_sans": "",
+    "font_serif": "",
+    "font_viet_tay": ""
+  },
+  "_lop": "Hồ sơ phong cách — chỉ ghi gu của chính kênh (màu, font, bìa…). Đường dẫn kho/sức máy nằm ở cau-hinh.json gốc của skill.",
+  "tu_giu": [],
+  "_tu_giu": "Tên sản phẩm, thương hiệu, thuật ngữ của kênh — Claude không tự sửa khi nhận giọng.",
+  "chu_ky_rieng": [],
+  "_chu_ky_rieng": "Lớp/font kênh CHỦ ĐỘNG giữ làm nhận diện — máy không hạ ưu tiên. Để trống = mỗi video AI tự chọn, tránh lặp."
+}

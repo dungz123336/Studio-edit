@@ -11,25 +11,31 @@ FPS_MAU = 5
 RONG_YUNET = 320
 
 
-def _doc_khung(proxy, fps_mau):
-    """sinh (t, khung BGR) từ proxy ở fps_mau, kích thước proxy gốc"""
+def _info(proxy):
+    """ffprobe proxy; không đọc được → RuntimeError kèm lý do tiếng Việt (T2-13: trước đây `info["w"]` ném TypeError trần)"""
     info = chung.ffprobe(proxy)
+    if not info or not info.get("w") or not info.get("h"):
+        ly = (chung.ly_do_ffprobe(proxy) if hasattr(chung, "ly_do_ffprobe") else None) or "ffprobe không đọc được"
+        raise RuntimeError(f"mặt: không đọc được proxy {os.path.basename(str(proxy))}: {ly} — chạy lại bước đọc (proxy có thể đã bị xoá/hỏng)")
+    return info
+
+
+def _doc_khung(proxy, fps_mau, info=None):
+    """sinh (t, khung BGR) từ proxy ở fps_mau, kích thước proxy gốc.
+    1.2.23 (T3-04): đọc qua doc.ong_khung.DocOng — canh treo (không khung mới quá ffmpeg_im_toi_da_giay → giết), giữ stderr, mã thoát,
+    so số khung với thời lượng hình × fps_mau. Treo / mã ≠ 0 / cụt → LoiDocOng SAU khung cuối (trước: proxy hỏng phần đuôi → mat.json /
+    canh.json chỉ phủ nửa đầu mà vẫn được cache theo băm proxy). Bên gọi chỉ ghi tệp sau vòng lặp nên lỗi này không để lại cache cụt."""
+    from doc.ong_khung import DocOng, so_khung_mong
+    info = info or _info(proxy)
     w, h = info["w"], info["h"]
     cmd = [chung.duong("ffmpeg"), "-v", "error", "-nostdin", "-i", proxy, "-vf", f"fps={fps_mau}", "-f", "rawvideo",
            "-pix_fmt", "bgr24", "-"]
-    p = chung.popen(cmd, stdout=-1)
-    n = w * h * 3
+    ong = DocOng(cmd, w * h * 3)
     i = 0
-    try:
-        while True:
-            buf = p.stdout.read(n)
-            if len(buf) < n:
-                break
-            yield i / fps_mau, np.frombuffer(buf, np.uint8).reshape(h, w, 3)
-            i += 1
-    finally:
-        p.stdout.close()
-        p.wait()
+    for buf in ong:
+        yield i / fps_mau, np.frombuffer(buf, np.uint8).reshape(h, w, 3)
+        i += 1
+    ong.kiem(so_khung_mong(info, fps_mau), os.path.basename(str(proxy)))
 
 
 def _yunet(w, h):
@@ -93,7 +99,7 @@ def quet(du_an, proxy, fps_mau=FPS_MAU):
     if cu.get("bam") == bam and cu.get("fps_mau") == fps_mau and os.path.isfile(p_canh) and os.path.isfile(os.path.join(tm, "bang-khung.jpg")):
         chung.log(du_an, "mặt: dùng cache mat.json (proxy không đổi)")      # 1.2.21 (1j): chạy lại không quét lại
         return p_mat, p_canh
-    info = chung.ffprobe(proxy)
+    info = _info(proxy)
     W, H, dur = info["w"], info["h"], info["dur"]
     sw = RONG_YUNET
     sh_ = int(round(H * sw / W / 2)) * 2
@@ -105,7 +111,7 @@ def quet(du_an, proxy, fps_mau=FPS_MAU):
     khung, hists, net_ds, thang_ds, mau_mau, luong_tb = [], [], [], [], [], []
     truoc_gray = None
     n_mat_khung = 0
-    for t, bgr in _doc_khung(proxy, fps_mau):
+    for t, bgr in _doc_khung(proxy, fps_mau, info):
         i = len(khung)
         nho = cv2.resize(bgr, (sw, sh_), interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(nho, cv2.COLOR_BGR2GRAY)

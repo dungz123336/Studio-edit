@@ -20,6 +20,93 @@ _GPU_HONG = False      # 1.2.21 (B3): provider GPU (DML/CUDA/CoreML) đã ném l
 _GPU_HONG_LY_DO = ""
 
 
+# ---------------------------------------------------------------- 1.2.23 (T3-01): lỗi GỐC có phân loại — tiến trình con báo cha bằng dòng @@LOI
+O_TOI_THIEU_GB = 0.3       # kỹ thuật: dưới mức này ffmpeg ghi rãnh gần như chắc chắn hỏng giữa chừng → báo ổ đầy ngay
+LOAI_KHONG_THU_LAI = ("o_day", "cpu_cham", "proxy")     # thử provider khác cũng hỏng y hệt → báo thẳng khách, không mất thêm 5 phút
+
+
+class LoiAlpha(RuntimeError):
+    """lỗi tách người đã phân loại: loai ∈ o_day | cpu_cham | proxy | ghi | khac; str() = câu tiếng Việt cho khách/AI"""
+
+    def __init__(self, loai, thong_bao):
+        super().__init__(thong_bao)
+        self.loai = loai
+
+
+def _phan_loai(ex, cache, provider=None, err_ghi=""):
+    """ngoại lệ bất kỳ (+ đuôi stderr ffmpeg ghi) → LoiAlpha có câu rõ nguyên nhân (ổ đầy / CPU quá chậm / proxy hỏng / ghi lỗi)"""
+    if isinstance(ex, LoiAlpha):
+        return ex
+    s = f"{type(ex).__name__}: {ex}" if str(ex) else type(ex).__name__
+    tr = chung.o_dia_trong_gb(cache)
+    het_cho = (getattr(ex, "errno", None) == 28 or "No space left" in err_ghi or "not enough space" in err_ghi.lower()
+               or "No space left" in s or (tr is not None and tr < O_TOI_THIEU_GB))
+    if het_cho:
+        o = os.path.splitdrive(os.path.abspath(cache))[0] or os.path.abspath(cache)
+        con = f"{tr * 1024:.0f} MB" if tr is not None else "không đo được dung lượng"
+        return LoiAlpha("o_day", f"tách người: ổ {o} còn {con} trống — không ghi được rãnh tách người. Giải phóng ổ đĩa (≥ 1 GB) rồi chạy lại.")
+    if "tách người treo" in s:                       # chỉ ném khi CPU (GPU quá hạn thì đã tự rơi về CPU)
+        han = _han_khung(_CPU)
+        return LoiAlpha("cpu_cham", f"tách người: CPU quá chậm — một lượt MODNet trên CPU vượt {han:.0f} s (máy đang quá tải hoặc quá yếu). "
+                                     f"Đóng bớt ứng dụng nặng rồi chạy lại, hoặc bỏ hiệu ứng cần tách người. ({s[-160:]})")
+    if "không đọc được proxy" in s:
+        return LoiAlpha("proxy", f"tách người: không đọc được video proxy ({s[-160:]}) — chạy lại bước đọc (proxy có thể đã bị xoá/hỏng).")
+    if err_ghi.strip():
+        return LoiAlpha("ghi", f"tách người: ffmpeg ghi rãnh lỗi — {err_ghi.strip()[-200:]} ({s[-120:]})")
+    return LoiAlpha("khac", f"tách người lỗi: {s[-240:]}")
+
+
+def _popen_ghi_loi(cmd, stdin=None, stdout=None, uu_tien_thap=False, err_path=None):
+    """như chung.popen nhưng stderr ghi ra tệp err_path (để biết lỗi gốc của ffmpeg: ổ đầy, codec…) thay vì DEVNULL"""
+    import subprocess
+    e = dict(os.environ); e.setdefault("PYTHONUTF8", "1")
+    flags = getattr(chung, "_NO_WINDOW", 0) | (0x00004000 if (uu_tien_thap and os.name == "nt") else 0)
+    err = open(err_path, "wb") if err_path else subprocess.DEVNULL
+    try:
+        return subprocess.Popen([str(c) for c in cmd], stdin=stdin, stdout=stdout, stderr=err, creationflags=flags, env=e)
+    finally:
+        if err_path:
+            err.close()                                           # con giữ bản sao handle
+
+
+def _im_toi_da_doc():
+    """T3-04: giây 'ffmpeg đọc proxy không nhả khung mới' coi là treo — cùng nguồn với chung.chay_ffmpeg / doc.broll / doc.ong_khung
+    (env STUDIO_FFMPEG_IM_TOI_DA → cau-hinh ffmpeg_im_toi_da_giay → 300, ≥ 30). Thời gian suy luận (luồng đọc chờ hàng) KHÔNG tính."""
+    try:
+        try:
+            from doc.ong_khung import im_toi_da
+        except ImportError:
+            from ong_khung import im_toi_da
+        return im_toi_da()
+    except Exception:
+        return 300.0
+
+
+def _duoi_tep(p, n=600):
+    try:
+        with open(p, "rb") as f:
+            f.seek(0, 2); f.seek(max(0, f.tell() - n))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _cho_tien_trinh(p, han):
+    """chờ tiến trình tối đa `han` giây, quá hạn → kill (không đứng im vô hạn) → returncode"""
+    import subprocess
+    try:
+        return p.wait(timeout=han)
+    except subprocess.TimeoutExpired:
+        try:
+            p.kill()
+        except Exception:
+            pass
+        try:
+            return p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            return None
+
+
 # ---------------------------------------------------------------- hạn giờ (1.2.21 B3) — không còn lời gọi ORT nào được đứng im vô hạn
 def _la_gpu(pv):
     return bool(pv) and pv != _CPU
@@ -61,7 +148,7 @@ def _chay_co_han(fn, han, ten):
 
 def _danh_dau_gpu_hong(du_an, provider, loi):
     """provider GPU lỗi/treo → (1) _GPU_HONG cho PHIÊN (tiến trình) này: _session/provider_mac_dinh trả CPU; (2) bỏ phiên GPU đã mở;
-    (3) ghi nhat-ky.txt; (4) nhớ BỀN phan-cung.json["ort_loi"][provider] + ort_loi_luc → lần chạy sau dùng CPU tới khi khách bấm
+    (3) ghi nhat-ky.txt; (4) nhớ phan-cung.json["ort_loi"][provider] (CÓ HẠN 1–24 h — F-07) + ort_loi_luc → lần chạy sau dùng CPU tới khi hết hạn hoặc khách bấm
     "Đo lại" (phan_cung(lam_moi=True) ghi "luc" mới hơn lỗi → provider_mac_dinh thử card lại)."""
     global _GPU_HONG, _GPU_HONG_LY_DO
     if not _la_gpu(provider):
@@ -72,7 +159,7 @@ def _danh_dau_gpu_hong(du_an, provider, loi):
     with _KHOA:
         _SESS.pop(provider, None)
     if moi:
-        chung.log(du_an, f"alpha: {provider} HỎNG ({ly_do}) → tách người bằng CPU cho hết phiên; đã nhớ vào phan-cung.json (bấm Đo lại máy để thử card lại)")
+        chung.log(du_an, f"alpha: {provider} HỎNG ({ly_do}) → tách người bằng CPU cho hết phiên; đã nhớ vào phan-cung.json có thời hạn (tự thử card lại sau 1–24 giờ, hoặc bấm Đo lại máy)")
     try:
         chung.nho_loi_phan_cung("ort_loi", provider, ly_do)
         luc = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -85,9 +172,13 @@ def _danh_dau_gpu_hong(du_an, provider, loi):
 
 
 def _ort_loi_con_hieu_luc(pc, pv):
-    """phan-cung.json ghi pv từng hỏng và chưa "Đo lại" từ đó (pc["luc"] — giờ đo phần cứng — không mới hơn giờ lỗi)"""
+    """phan-cung.json ghi pv từng hỏng, lỗi CÒN HẠN (chung.loi_con_hieu_luc: 1 h × 2^(lần−1), ≤ 24 h — 1.2.23 F-07: trước đây không có
+    hạn, một lần card quá 20 s là tách người chạy CPU mãi) và chưa "Đo lại" từ đó (pc["luc"] — giờ đo phần cứng — không mới hơn giờ lỗi).
+    Áp cho mọi provider GPU: DirectML, CUDA, CoreML (Mac)."""
     if not _la_gpu(pv) or not (pc.get("ort_loi") or {}).get(pv):
         return False
+    if not chung.loi_con_hieu_luc(pc, "ort_loi", pv):
+        return False                                      # hết hạn → thử card lại (lỗi tiếp → lần+1, hạn gấp đôi)
     luc_loi = ((pc.get("ort_loi_luc") or {}).get(pv) or {}).get("luc") or ""
     luc_do = str(pc.get("luc") or "")
     return not (luc_loi and luc_do and luc_do > luc_loi)
@@ -96,9 +187,12 @@ def _ort_loi_con_hieu_luc(pc, pv):
 # ---------------------------------------------------------------- phiên ONNX
 def provider_mac_dinh():
     """Windows: DirectML (theo phan_cung) · Mac: CoreML nếu onnxruntime có (Neural Engine/GPU) · còn lại CPU.
-    1.2.21 (B3): card đã hỏng trong phiên (_GPU_HONG) hoặc phan-cung.json ghi ort_loi chưa "Đo lại" → CPU."""
+    1.2.21 (B3): card đã hỏng trong phiên (_GPU_HONG) hoặc phan-cung.json ghi ort_loi còn hạn, chưa "Đo lại" → CPU.
+    1.2.23: khách chọn "chỉ CPU" (STUDIO_CPU_ONLY / tang_toc=cpu) → CPU cả trên Mac (trước: Mac vẫn bật CoreML)."""
     pc = chung.phan_cung()
     pv = pc.get("ort", _CPU)
+    if chung.chi_cpu():
+        return _CPU
     if sys.platform == "darwin":
         try:
             import onnxruntime as ort
@@ -123,7 +217,7 @@ def _session(provider=None):
         provider = provider_mac_dinh()
     if provider not in ort.get_available_providers():
         provider = _CPU
-    if _GPU_HONG and _la_gpu(provider):
+    if (_GPU_HONG or chung.chi_cpu()) and _la_gpu(provider):      # 1.2.23: "chỉ CPU" thắng cả provider GPU truyền thẳng vào
         provider = _CPU
     with _KHOA:
         s = _SESS.get(provider)
@@ -136,6 +230,12 @@ def _session(provider=None):
         so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     else:
         so.intra_op_num_threads = max(2, int(pc.get("luong", 8)) - 2)
+        # 1.2.24 (B4): luồng ORT mặc định QUAY CHỜ (spin) — máy bận (vẽ chữ, x264 nền chạy cùng lúc) thì các luồng quay giành CPU của nhau:
+        # đo 18/11 trên máy 16 luồng, x264 chạy kèm: 889 → 413 ms/khung khi tắt quay chờ; máy rảnh không đổi (293 → 283 ms)
+        try:
+            so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        except Exception:
+            pass
     md = os.path.join(chung.duong("mo_hinh"), "modnet.onnx")
     # CoreML không đỡ hết toán tử → kèm CPU để ORT tự chia đồ thị; DML/CPU giữ một provider như cũ
     pvs = [provider, _CPU] if provider == "CoreMLExecutionProvider" else [provider]
@@ -367,6 +467,25 @@ def _ghi_chi_muc(du_an, proxy, a, b, duong):
     chung.ghi_json(p, cm)
 
 
+def _ghi_chi_muc_an_toan(du_an, proxy, a, b, duong):
+    """1.2.23 (F-08): ghi chỉ mục dưới khoá tệp (tách sớm + tách theo mẫu chạy ở 2 tiến trình cùng ghi alpha-index.json);
+    lỗi ghi → nhật ký (rãnh vẫn dùng được, chỉ là lần sau không dùng lại)"""
+    try:
+        os.makedirs(os.path.dirname(_p_chi_muc(du_an)), exist_ok=True)
+        khoa = getattr(chung, "_khoa_tep", None)
+        with open(_p_chi_muc(du_an) + ".lock", "a+") as lk:
+            co_khoa = bool(khoa and khoa(lk, True))
+            if khoa and not co_khoa:
+                chung.log(du_an, "alpha: không khoá được alpha-index.json sau 120 s → ghi không khoá (có thể mất một mục chỉ mục)")
+            try:
+                _ghi_chi_muc(du_an, proxy, a, b, duong)
+            finally:
+                if co_khoa:
+                    khoa(lk, False)
+    except Exception as ex:
+        chung.log(du_an, f"alpha: không ghi được chỉ mục rãnh ({type(ex).__name__}: {ex}) — lần sau có thể phải tách lại")
+
+
 def _cat_alpha(du_an, nguon, a_nguon, a, b, dst):
     """cắt [a,b] (giây gốc) từ rãnh alpha `nguon` bắt đầu ở a_nguon → dst (mã hoá lại cùng tham số, vài giây)"""
     ff = chung.duong("ffmpeg")
@@ -413,7 +532,7 @@ def tao_ranh_tai_su_dung(du_an, proxy, a, b, **kw):
                 return x["duong"]
             chung.log(du_an, f"alpha: dùng lại rãnh {x['a']:.1f}–{x['b']:.1f}s (cắt {a:.1f}–{b:.1f}s, không tách lại)")
             if _cat_alpha(du_an, x["duong"], x["a"], a, b, dst):
-                _ghi_chi_muc(du_an, proxy, a, b, dst)
+                _ghi_chi_muc_an_toan(du_an, proxy, a, b, dst)
                 return dst
             break
     tot = None
@@ -448,12 +567,102 @@ def tao_ranh_tai_su_dung(du_an, proxy, a, b, **kw):
             os.remove(giua)
         except OSError:
             pass
-        _ghi_chi_muc(du_an, proxy, a, b, dst)
+        _ghi_chi_muc_an_toan(du_an, proxy, a, b, dst)
         return dst
     p = tao_ranh(du_an, proxy, a, b, **kw)                 # 3) tách mới
     if p:
-        _ghi_chi_muc(du_an, proxy, a, b, p)
+        _ghi_chi_muc_an_toan(du_an, proxy, a, b, p)
     return p
+
+
+def gop_doan(doan, a=None, b=None, khe=1.0):
+    """1.2.24: sắp + gộp các đoạn (giây) chờm nhau hoặc cách nhau < khe; cắt vào [a, b] nếu có. Bỏ đoạn rỗng."""
+    ds = []
+    for p, q in sorted((float(x), float(y)) for x, y in (doan or [])):
+        if a is not None:
+            p = max(p, float(a))
+        if b is not None:
+            q = min(q, float(b))
+        if q - p <= 1e-3:
+            continue
+        if ds and p <= ds[-1][1] + khe:
+            ds[-1][1] = max(ds[-1][1], q)
+        else:
+            ds.append([p, q])
+    return [(round(p, 3), round(q, 3)) for p, q in ds]
+
+
+def _khung_den(du_an, mau, n, fps, dst):
+    """n khung mặt nạ ĐEN (không có người) cùng cỡ với rãnh `mau` → dst (cùng tham số mã hoá rãnh alpha)"""
+    info = chung.ffprobe(mau) or {}
+    w, h = int(info.get("w") or 0), int(info.get("h") or 0)
+    if w <= 0 or h <= 0 or n <= 0:
+        return False
+    ff = chung.duong("ffmpeg")
+    ma, err = chung.chay_ffmpeg([ff, "-v", "error", "-y", "-nostdin", "-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:r={fps:.4f}",
+                                 "-frames:v", str(int(n)), "-c:v", "libx264", "-preset", "fast", "-crf", "12", "-g", "30", "-pix_fmt", "gray",
+                                 "-r", f"{fps:.4f}", "-movflags", "+faststart", dst], du_an, f"rãnh alpha trống {n} khung")
+    return ma == 0 and os.path.isfile(dst) and os.path.getsize(dst) > 200
+
+
+def _so_khung(p, fps):
+    info = chung.ffprobe(p) or {}
+    n = int(info.get("nb_frames") or 0)
+    if n <= 0:
+        n = int(round(float(info.get("dur") or 0) * fps))
+    return n
+
+
+def tao_ranh_theo_doan(du_an, proxy, doan, a, b, **kw):
+    """1.2.24: rãnh alpha phủ [a, b] (giây gốc, bắt đầu đúng tại a) nhưng CHỈ tách người trong các `doan` (giây gốc);
+    ngoài các đoạn = mặt nạ đen (không có người — ở đó không có lớp nào cần người). Trước 1.2.24 tách cả khoảng [a, b]
+    (đo 17/11 trên 4 video: thừa 56–83% thời gian tách người). Mỗi đoạn đi qua tao_ranh_tai_su_dung (dùng lại/nối rãnh đã có).
+    Căn khung: đếm khung thật của từng mảnh, khoảng đen bù cho đúng khung bắt đầu của đoạn kế (không trôi theo số mảnh).
+    Rãnh ghép KHÔNG ghi vào chỉ mục (có vùng đen — không được dùng lại như rãnh thật). → đường rãnh hoặc None nếu huỷ/lỗi."""
+    a = max(0.0, float(a)); b = float(b)
+    ds = gop_doan(doan, a, b)
+    if not ds:
+        return None
+    if len(ds) == 1 and ds[0][0] - a < 0.05 and b - ds[-1][1] < 0.05:
+        return tao_ranh_tai_su_dung(du_an, proxy, a, b, **kw)
+    info = chung.ffprobe(proxy) or {}
+    fps = float(info.get("fps") or 0)
+    if fps <= 0:
+        return tao_ranh_tai_su_dung(du_an, proxy, a, b, **kw)
+    cache = os.path.join(du_an, "cache"); os.makedirs(cache, exist_ok=True)
+    h = chung.bam({"proxy": chung.bam(proxy), "a": round(a, 3), "b": round(b, 3), "doan": ds, "v": PHIEN_BAN, "td": 1, "k": _khoa_chi_muc(proxy)})
+    dst = os.path.join(cache, f"alpha-doan-{h}.mp4")
+    if os.path.isfile(dst) and os.path.getsize(dst) > 1024:
+        return dst
+    can = sum(q - p for p, q in ds)
+    chung.log(du_an, f"alpha: tách người {len(ds)} đoạn, cộng {can:.1f}s trong khoảng {a:.1f}–{b:.1f}s (bỏ {max(0.0, (b - a) - can):.1f}s không cần)")
+    manh, tam, k_hien = [], [], 0                      # k_hien: số khung đã có trong rãnh ghép (tính từ a)
+    try:
+        for i, (p, q) in enumerate(ds):
+            r = tao_ranh_tai_su_dung(du_an, proxy, p, q, **kw)
+            if not r:
+                return None
+            k_dau = int(round((p - a) * fps))
+            if k_dau > k_hien:
+                den = os.path.join(cache, f"alpha-doan-{h}-den{i}.mp4")
+                if not _khung_den(du_an, r, k_dau - k_hien, fps, den):
+                    return tao_ranh_tai_su_dung(du_an, proxy, a, b, **kw)
+                manh.append(den); tam.append(den); k_hien = k_dau
+            manh.append(r); k_hien += _so_khung(r, fps)
+        k_cuoi = int(round((b - a) * fps))
+        if k_cuoi > k_hien:
+            den = os.path.join(cache, f"alpha-doan-{h}-den-cuoi.mp4")
+            if _khung_den(du_an, manh[-1], k_cuoi - k_hien, fps, den):
+                manh.append(den); tam.append(den)
+        if not _noi_alpha(du_an, manh, dst):
+            return tao_ranh_tai_su_dung(du_an, proxy, a, b, **kw)
+        return dst
+    finally:
+        for x in tam:
+            try:
+                os.remove(x)
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------- rãnh alpha
@@ -467,12 +676,15 @@ def tao_ranh(du_an, proxy, a=None, b=None, uu_tien_thap=True, huy=None, provider
 
 
 def _tao_ranh_rieng(du_an, proxy, a, b, uu_tien_thap, huy, provider, batch, ref, do_toc_do):
+    """1.2.23 (T3-01): con báo lỗi GỐC bằng dòng `@@LOI {"loai","thong_bao"}` → cha không coi là TREO; loại ổ đầy / CPU quá chậm /
+    proxy hỏng → báo thẳng (LoiAlpha), không thử provider khác (cũng hỏng y hệt); hết cách → lỗi cuối kèm lý do gốc, không câu chung chung."""
     import json, subprocess
     pv = provider or provider_mac_dinh()
     thu = [pv] + (["CPUExecutionProvider"] if pv != "CPUExecutionProvider" else [])
+    ly_do_cuoi = ""
     for p_ in thu:
         cmd = [chung.duong("python"), os.path.abspath(__file__), "--ranh", du_an, proxy, "" if a is None else str(a), "" if b is None else str(b),
-               p_, "" if batch is None else str(batch), "" if ref is None else str(ref)]
+               p_, "" if batch is None else str(batch), "" if ref is None else str(ref), "1" if uu_tien_thap else "0"]
         p = chung.popen(cmd, stdout=subprocess.PIPE, uu_tien_thap=uu_tien_thap)
         dong = []
 
@@ -480,7 +692,7 @@ def _tao_ranh_rieng(du_an, proxy, a, b, uu_tien_thap, huy, provider, batch, ref,
             for d in p.stdout:
                 d = d.decode("utf-8", "replace").rstrip()
                 dong.append(d)
-                if not d.startswith("@@KQ ") and d.strip():
+                if not d.startswith(("@@KQ ", "@@LOI ")) and d.strip():
                     print(d, flush=True)     # tiến độ của tiến trình con (đã ghi nhat-ky.txt ở con)
         t = threading.Thread(target=_doc, daemon=True); t.start()
         t_bat, n_dong, t_dong = time.time(), 0, time.time()
@@ -490,7 +702,7 @@ def _tao_ranh_rieng(du_an, proxy, a, b, uu_tien_thap, huy, provider, batch, ref,
                     p.terminate()
                 except Exception:
                     pass
-                p.wait()
+                _cho_tien_trinh(p, 30)                     # T3-01: không chờ vô hạn — quá 30 s thì kill
                 chung.log(du_an, "alpha: đã huỷ (tiến trình con)")
                 return None
             if len(dong) != n_dong:
@@ -503,8 +715,10 @@ def _tao_ranh_rieng(du_an, proxy, a, b, uu_tien_thap, huy, provider, batch, ref,
                     p.kill()
                 except Exception:
                     pass
-                p.wait()
-                chung.log(du_an, f"alpha: tiến trình con ({p_}) TREO (im {int(time.time() - t_dong)} s) → đã tắt, thử cách khác")
+                _cho_tien_trinh(p, 30)
+                im = int(time.time() - t_dong)
+                chung.log(du_an, f"alpha: tiến trình con ({p_}) TREO (im {im} s) → đã tắt, thử cách khác")
+                ly_do_cuoi = f"tiến trình tách người ({p_}) im lặng {im} s (card/CPU kẹt) — đã tắt"
                 dong.append("@@TREO")
                 break
             time.sleep(0.3)
@@ -517,28 +731,46 @@ def _tao_ranh_rieng(du_an, proxy, a, b, uu_tien_thap, huy, provider, batch, ref,
             if isinstance(do_toc_do, dict):
                 do_toc_do.update(j.get("toc_do", {}))
             return j.get("duong")
-        chung.log(du_an, f"alpha: tiến trình con ({p_}) lỗi mã {p.returncode}: {(dong[-1] if dong else '')[:160]}")
-    raise RuntimeError("alpha: không tạo được rãnh alpha")
+        bl = next((d for d in reversed(dong) if d.startswith("@@LOI ")), None)
+        loai, tb = "khac", ""
+        if bl:
+            try:
+                jl = json.loads(bl[6:])
+                loai, tb = str(jl.get("loai") or "khac"), str(jl.get("thong_bao") or "")
+            except ValueError:
+                tb = bl[6:]
+        tb = tb or (dong[-1] if dong else f"tiến trình con thoát mã {p.returncode}, không in gì")
+        chung.log(du_an, f"alpha: tiến trình con ({p_}) lỗi mã {p.returncode} [{loai}]: {tb[:240]}")
+        ly_do_cuoi = tb
+        if loai in LOAI_KHONG_THU_LAI:
+            raise LoiAlpha(loai, tb)
+    raise LoiAlpha("khac", "alpha: không tạo được rãnh alpha — " + (ly_do_cuoi[:300] or "không rõ lý do (xem nhật ký)"))
 
 
 def _tao_ranh_trong(du_an, proxy, a=None, b=None, uu_tien_thap=True, huy=None, provider=None, batch=None, ref=None, do_toc_do=None):
-    """phiên bản chạy trong tiến trình hiện tại (tiến trình con gọi hàm này)"""
+    """phiên bản chạy trong tiến trình hiện tại (tiến trình con gọi hàm này).
+    1.2.23 (T3-01): đường ống đọc → suy luận → hậu kỳ → ghi KHÔNG còn chỗ chờ vô hạn: mọi put/get hàng đợi có hạn ngắn trong vòng kiểm
+    cờ dừng/lỗi; lỗi/huỷ → giết ffmpeg đọc (chưa đọc hết) + ffmpeg ghi, rút hàng TRƯỚC khi chờ; mọi wait có hạn rồi kill. Lỗi ném ra là
+    LoiAlpha đã phân loại (ổ đầy, CPU quá chậm, proxy, ghi lỗi) — tiến trình con in @@LOI để cha báo thẳng, không coi là TREO.
+    1.2.23 (F-08): xong → ghi cache/alpha-index.json; sau khi lấy được khoá card đọc lại chỉ mục — rãnh phủ [a,b] vừa được tiến trình
+    khác (tách sớm cả video) làm xong thì cắt ra từ đó, không chạy MODNet lại."""
     cfg = chung.cau_hinh()
     hm = chung.hang_may()
     canh_ngan = int(cfg.get("alpha_canh_ngan") or 0) or int(hm["alpha_canh_ngan"])
-    ref = ref or int(cfg.get("alpha_ref") or 0) or int(hm["alpha_ref"])
+    ref_chuan = int(cfg.get("alpha_ref") or 0) or int(hm["alpha_ref"])
+    ref = ref or ref_chuan
+    cache = os.path.join(du_an, "cache")
     info = chung.ffprobe(proxy)
     if not info:
-        raise RuntimeError("không đọc được proxy")
+        raise LoiAlpha("proxy", f"tách người: không đọc được video proxy {os.path.basename(str(proxy))} — chạy lại bước đọc (proxy có thể đã bị xoá/hỏng).")
     W, H, fps = info["w"], info["h"], info["fps"]
     canh_ngan = min(int(canh_ngan), int(min(W, H)))          # 1.2.21: rãnh ra không to hơn proxy (phóng to mặt nạ chỉ tốn CPU, không thêm nét)
     a = 0.0 if a is None else max(0.0, float(a))
     b = info["dur"] if b is None else min(info["dur"], float(b))
-    cache = os.path.join(du_an, "cache")
     os.makedirs(cache, exist_ok=True)
     try:                                                     # 1.2.21: .tmp.mp4 mồ côi của lần bị giết trước (không chạm > 2 phút) → xoá
         for ten in os.listdir(cache):
-            if ten.startswith("alpha-") and ten.endswith(".tmp.mp4"):
+            if ten.startswith("alpha-") and ten.endswith((".tmp.mp4", ".err.txt")):
                 p_ = os.path.join(cache, ten)
                 if time.time() - os.path.getmtime(p_) > 120:
                     os.remove(p_)
@@ -546,9 +778,15 @@ def _tao_ranh_trong(du_an, proxy, a=None, b=None, uu_tien_thap=True, huy=None, p
         pass
     h = chung.bam({"proxy": chung.bam(proxy), "a": round(a, 3), "b": round(b, 3), "v": PHIEN_BAN, "ref": ref, "ra": canh_ngan})
     dst = os.path.join(cache, f"alpha-{h}.mp4")
+    ghi_cm = ref == ref_chuan                                 # chỉ mục khoá theo ref chuẩn — rãnh ref ép riêng (đo chuẩn) không lẫn vào
     if os.path.isfile(dst) and os.path.getsize(dst) > 1024:
         chung.log(du_an, f"alpha: dùng cache {os.path.basename(dst)}")
+        if ghi_cm:
+            _ghi_chi_muc_an_toan(du_an, proxy, a, b, dst)
         return dst
+    tr = chung.o_dia_trong_gb(cache)
+    if tr is not None and tr < O_TOI_THIEU_GB:               # ổ đầy: báo ngay, không chờ khoá card rồi hỏng giữa chừng
+        raise _phan_loai(OSError(28, "No space left on device"), cache, provider)
     if uu_tien_thap:
         _uu_tien_thap_luong()
     khoa_gpu = None
@@ -560,8 +798,18 @@ def _tao_ranh_trong(du_an, proxy, a=None, b=None, uu_tien_thap=True, huy=None, p
         if khoa_gpu is None:
             chung.log(du_an, f"alpha: chờ lượt card quá {cho_khoa / 60:.0f} phút → chạy CPU, không chờ nữa")
             provider = _CPU
+        if ghi_cm and b - a > 0.05:                          # F-08: trong lúc chờ lượt, tiến trình khác có thể đã tách xong khoảng phủ [a,b]
+            for x in _doc_chi_muc(du_an, proxy):
+                if x["a"] <= a + 0.05 and x["b"] >= b - 0.05 and os.path.abspath(x["duong"]) != os.path.abspath(dst):
+                    chung.log(du_an, f"alpha: rãnh {x['a']:.1f}–{x['b']:.1f}s đã có (việc khác vừa tách xong) → cắt {a:.1f}–{b:.1f}s, không tách lại")
+                    if _cat_alpha(du_an, x["duong"], x["a"], a, b, dst):
+                        _nha_gpu(khoa_gpu)
+                        khoa_gpu = None
+                        _ghi_chi_muc_an_toan(du_an, proxy, a, b, dst)
+                        return dst
+                    break
         sess, provider = _session(provider)
-    except Exception:
+    except BaseException:
         _nha_gpu(khoa_gpu)
         raise
     if batch is None:   # DML trên card 2 GB: batch > 1 ở 512 làm GPU treo (887A0006) → 1; CoreML: shape cố định nhanh nhất → 1; CPU: 2
@@ -579,31 +827,69 @@ def _tao_ranh_trong(du_an, proxy, a=None, b=None, uu_tien_thap=True, huy=None, p
         cmd_doc += ["-ss", f"{a:.3f}"]
     cmd_doc += ["-i", proxy, "-t", f"{b - a:.3f}", "-an", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
     tam = dst + ".tmp.mp4"
-    try:
-        os.remove(tam)       # dọn lần huỷ dở trước
-    except FileNotFoundError:
-        pass
+    err_ghi_p = dst + ".err.txt"
+    err_doc_p = dst + ".doc.err.txt"          # T3-04: stderr của ffmpeg ĐỌC proxy (trước: DEVNULL — proxy hỏng giữa chừng không ai biết)
+    for p_ in (tam, err_ghi_p, err_doc_p):
+        try:
+            os.remove(p_)       # dọn lần huỷ dở trước
+        except OSError:
+            pass
     cmd_ghi = [ff, "-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{ow}x{oh}", "-r", f"{fps:.4f}",
                "-i", "-", "-c:v", "libx264", "-preset", "fast", "-crf", "12", "-g", "30", "-pix_fmt", "gray", "-movflags", "+faststart", tam]
-    p_doc = chung.popen(cmd_doc, stdout=-1, uu_tien_thap=uu_tien_thap)
-    p_ghi = chung.popen(cmd_ghi, stdin=-1, uu_tien_thap=uu_tien_thap)
+    p_doc = p_ghi = None
+    try:
+        p_doc = _popen_ghi_loi(cmd_doc, stdout=-1, uu_tien_thap=uu_tien_thap, err_path=err_doc_p)
+        p_ghi = _popen_ghi_loi(cmd_ghi, stdin=-1, uu_tien_thap=uu_tien_thap, err_path=err_ghi_p)
+    except BaseException as ex:
+        _nha_gpu(khoa_gpu)
+        if p_doc is not None:
+            try:
+                p_doc.kill()
+            except Exception:
+                pass
+        raise _phan_loai(ex, cache, provider) from None
     q_vao, q_ra = queue.Queue(maxsize=batch * 6), queue.Queue(maxsize=batch * 6)     # 1.2.21: hàng đợi sâu hơn → suy luận không chờ đọc/ghi
-    dung = threading.Event()
+    dung = threading.Event()          # dừng đọc
+    bo = threading.Event()            # lỗi/huỷ: hậu kỳ bỏ ngay, không ghi tiếp
     loi = []
+    doc_het = {"eof": False, "n": 0, "cho_tu": None}       # T3-04: n = khung đã đọc; cho_tu = lúc bắt đầu chờ ffmpeg nhả khung (None = không chờ)
+    im_toi_da = _im_toi_da_doc()
+    try:
+        from doc.ong_khung import so_khung_mong
+    except ImportError:                                       # chạy alpha.py như tiến trình riêng (--ranh): thư mục doc/ trên sys.path
+        from ong_khung import so_khung_mong
+    n_mong = so_khung_mong(info, fps, a, b)                   # theo thời lượng HÌNH của proxy (nb_frames/fps) — không đổ tội tiếng dài hơn hình
     n_gf = 2 if int(chung.phan_cung().get("luong") or 0) >= 8 else 1       # 1.2.21: guided filter (độc lập từng khung) chạy 2 luồng khi máy ≥ 8 luồng
+
+    def _dat(q, x, thoi):
+        """put có hạn: bên lấy đã chết (thoi() đúng) → bỏ, KHÔNG chặn vô hạn (T3-01)"""
+        while True:
+            try:
+                q.put(x, timeout=0.5)
+                return True
+            except queue.Full:
+                if thoi():
+                    return False
 
     def doc_luong():
         n = W * H * 3
         try:
             while not dung.is_set():
+                doc_het["cho_tu"] = time.time()
                 buf = p_doc.stdout.read(n)
+                doc_het["cho_tu"] = None
                 if len(buf) < n:
+                    doc_het["eof"] = True
                     break
-                q_vao.put(np.frombuffer(buf, np.uint8).reshape(H, W, 3))
+                doc_het["n"] += 1
+                if not _dat(q_vao, np.frombuffer(buf, np.uint8).reshape(H, W, 3), dung.is_set):
+                    break
         except Exception as ex:
-            loi.append(ex)
+            if not dung.is_set():
+                loi.append(ex)
         finally:
-            q_vao.put(None)
+            doc_het["cho_tu"] = None
+            _dat(q_vao, None, dung.is_set)
 
     nq = _NhatQuan(rw, rh)
     dem = {"n": 0, "post": 0.0}
@@ -618,19 +904,27 @@ def _tao_ranh_trong(du_an, proxy, a=None, b=None, uu_tien_thap=True, huy=None, p
     def hau_ky_luong():
         """nhất quán thời gian (tuần tự — cần alpha khung trước) → guided filter n_gf luồng (giữ thứ tự bằng future) → ghi ffmpeg"""
         from concurrent.futures import ThreadPoolExecutor
-        _uu_tien_thap_luong()
+        # 1.2.24 (B4): hạ ưu tiên hậu kỳ CHỈ khi cả bước chạy ưu tiên thấp (tách sớm lúc đọc). Lúc DỰNG, tách người là đường găng —
+        # hạ ưu tiên riêng luồng hậu kỳ làm nó bị luồng vẽ chữ / x264 (ưu tiên thường) giành hết CPU → hàng đợi đầy → suy luận đứng chờ
+        thap = _uu_tien_thap_luong if uu_tien_thap else None
+        if thap:
+            thap()
         cho = []                                             # [(t0, future)] theo thứ tự khung
         try:
-            with ThreadPoolExecutor(max_workers=n_gf, initializer=_uu_tien_thap_luong) as ex:
+            with ThreadPoolExecutor(max_workers=n_gf, initializer=thap) as ex:
                 def _xa(toi_da):
-                    while len(cho) > toi_da:
+                    while len(cho) > toi_da and not bo.is_set():
                         t0_, f_ = cho.pop(0)
                         p_ghi.stdin.write(f_.result())
                         dem["n"] += 1
                         dem["post"] += time.time() - t0_
-                while True:
-                    m = q_ra.get()
+                while not bo.is_set():
+                    try:
+                        m = q_ra.get(timeout=0.5)
+                    except queue.Empty:
+                        continue
                     if m is None:
+                        _xa(0)
                         break
                     bgr, al = m
                     t0 = time.time()
@@ -638,14 +932,38 @@ def _tao_ranh_trong(du_an, proxy, a=None, b=None, uu_tien_thap=True, huy=None, p
                     al = nq.ap(nho, al)
                     cho.append((t0, ex.submit(_guided_khung, bgr, al)))
                     _xa(n_gf * 2)                            # giữ ≤ 2×n_gf khung đang lọc; ghi theo đúng thứ tự
-                _xa(0)
         except Exception as ex:
-            loi.append(ex)
+            if not bo.is_set():
+                loi.append(ex)
+
+    def _lay_vao():
+        """get có hạn: luồng đọc chết / hậu kỳ lỗi → không chờ vô hạn"""
+        while True:
+            try:
+                return q_vao.get(timeout=0.5)
+            except queue.Empty:
+                if loi:
+                    raise loi[0]
+                if not t_doc.is_alive() and q_vao.empty():
+                    return None
+                c = doc_het["cho_tu"]                        # T3-04: ffmpeg đọc proxy không nhả khung mới quá im_toi_da → treo (trước: chờ vô hạn)
+                if c is not None and time.time() - c > im_toi_da:
+                    raise RuntimeError(f"không đọc được proxy: giải mã đứng im {time.time() - c:.0f} s không ra khung (treo) "
+                                       f"sau {doc_het['n']} khung — đã tắt")
+
+    def _dua_ra(x):
+        if not _dat(q_ra, x, lambda: bool(loi) or not t_hau.is_alive()):
+            if loi:
+                raise loi[0]
+            raise RuntimeError("hậu kỳ tách người dừng bất thường (không còn luồng ghi)")
 
     t_doc = threading.Thread(target=doc_luong, daemon=True); t_doc.start()
     t_hau = threading.Thread(target=hau_ky_luong, daemon=True); t_hau.start()
     t_bd, t_sl, n_sl, t_bao = time.time(), 0.0, 0, time.time()
     bi_huy = False
+    tron_ven = False
+    loi_goc = None
+    ma_ghi = None
     # 1.2.21 (B3): ĐO TỐC ĐỘ THẬT — sau 30 khung đầu, GPU chậm > 5× số đo nang_luc.tach_nguoi.ms_khung_540 (card "sống" nhưng kẹt
     # sau lỗi CUDA: 0,9 s/khung thay vì 46 ms) → thử 5 khung CPU, CPU nhanh hơn → chuyển CPU cho phần còn lại
     kiem_cham = _la_gpu(provider)
@@ -654,7 +972,7 @@ def _tao_ranh_trong(du_an, proxy, a=None, b=None, uu_tien_thap=True, huy=None, p
         while not het:
             lo = []
             while len(lo) < batch:
-                f = q_vao.get()
+                f = _lay_vao()
                 if f is None:
                     het = True
                     break
@@ -693,7 +1011,7 @@ def _tao_ranh_trong(du_an, proxy, a=None, b=None, uu_tien_thap=True, huy=None, p
             t_sl += time.time() - t0
             n_sl += n_that
             for i in range(n_that):
-                q_ra.put((lo[i], np.ascontiguousarray(al[i, :rh, :rw])))
+                _dua_ra((lo[i], np.ascontiguousarray(al[i, :rh, :rw])))
             if kiem_cham and n_sl >= 30:
                 kiem_cham = False
                 if _la_gpu(provider):
@@ -727,31 +1045,82 @@ def _tao_ranh_trong(du_an, proxy, a=None, b=None, uu_tien_thap=True, huy=None, p
                 chung.log(du_an, f"alpha: {n_sl}/{n_du_kien} khung, {1000 * t_sl / max(1, n_sl):.0f} ms/khung suy luận")
             if loi:
                 raise loi[0]
+        tron_ven = not bi_huy
+    except BaseException as ex:                # noqa — giữ lỗi GỐC, dọn đường ống rồi mới ném (đã phân loại)
+        loi_goc = ex
     finally:
+        # T3-01: dọn KHÔNG chờ vô hạn — dừng đọc → (chưa đọc hết / lỗi / huỷ) giết ffmpeg đọc → rút hàng vào → kết thúc hậu kỳ
+        # (trọn vẹn: gửi None rồi chờ ghi hết; lỗi/huỷ: bỏ + giết ffmpeg ghi) → mọi wait có hạn rồi kill → nhả khoá card
         dung.set()
-        _nha_gpu(khoa_gpu)
-        if bi_huy:
+        if not tron_ven or not doc_het["eof"]:
             try:
                 p_doc.kill()
             except Exception:
                 pass
-        q_ra.put(None)
-        t_hau.join()
-        try:
-            p_ghi.stdin.close()
-        except Exception:
-            pass
-        p_ghi.wait()
-        p_doc.wait()
-        # dọn hàng đợi để luồng đọc thoát
         try:
             while True:
                 q_vao.get_nowait()
         except queue.Empty:
             pass
+        if tron_ven:
+            if not _dat(q_ra, None, lambda: not t_hau.is_alive()) and not loi:
+                loi.append(RuntimeError("hậu kỳ tách người dừng bất thường trước khi ghi xong"))
+            t_hau.join(timeout=float(cfg.get("alpha_cho_ghi_giay", 600) or 600))
+            if t_hau.is_alive():                             # ffmpeg ghi không nhận dữ liệu (kẹt) → giết, báo rõ
+                bo.set()
+                try:
+                    p_ghi.kill()
+                except Exception:
+                    pass
+                t_hau.join(timeout=10)
+                loi.append(RuntimeError("ffmpeg ghi rãnh alpha không nhận dữ liệu (kẹt) — đã tắt"))
+        else:
+            bo.set()
+            try:
+                p_ghi.kill()                                  # rãnh dở sẽ bỏ — giết ngay để luồng hậu kỳ không kẹt ở stdin.write
+            except Exception:
+                pass
+            t_hau.join(timeout=10)
+        try:
+            p_ghi.stdin.close()
+        except Exception:
+            pass
+        ma_ghi = _cho_tien_trinh(p_ghi, 300 if tron_ven else 10)
+        ma_doc = _cho_tien_trinh(p_doc, 10)
         t_doc.join(timeout=5)
-    if loi:
-        raise loi[0]
+        _nha_gpu(khoa_gpu)
+    err_ghi = _duoi_tep(err_ghi_p)
+    err_doc = _duoi_tep(err_doc_p).strip()
+    if loi_goc is None and loi:
+        loi_goc = loi[0]
+    if loi_goc is None and tron_ven and ma_ghi != 0:
+        loi_goc = RuntimeError(f"ffmpeg ghi rãnh alpha thoát mã {ma_ghi}")
+    if loi_goc is None and tron_ven:
+        # T3-04: đọc proxy xong (EOF) nhưng ffmpeg đọc thoát mã ≠ 0 hoặc thiếu khung (proxy hỏng phần đuôi / ổ bị rút) → KHÔNG nhận
+        # rãnh cụt (trước: n_sl > 0 là đủ → rãnh alpha thiếu nửa sau được cache theo băm, dựng ra người không tách ở phần đó)
+        # câu NGẮN (LoiAlpha chỉ giữ ~160 ký tự cuối) — đuôi stderr của ffmpeg đọc ghi riêng vào nhật ký
+        if ma_doc not in (0, None):
+            loi_goc = RuntimeError(f"không đọc được proxy: ffmpeg đọc proxy thoát mã {ma_doc} sau {doc_het['n']} khung")
+        elif n_mong and doc_het["n"] < n_mong * 0.97 - 2:
+            loi_goc = RuntimeError(f"không đọc được proxy: chỉ đọc được {doc_het['n']}/{int(round(n_mong))} khung "
+                                   f"(proxy hỏng phần đuôi hoặc giải mã chết giữa chừng)")
+        if loi_goc is not None and err_doc:
+            chung.log(du_an, f"alpha: ffmpeg đọc proxy báo: {err_doc.splitlines()[-1][-300:]}")
+    if loi_goc is not None:
+        try:
+            os.remove(tam)
+        except OSError:
+            pass
+        if isinstance(loi_goc, (KeyboardInterrupt, SystemExit)):
+            raise loi_goc
+        lg = _phan_loai(loi_goc, cache, provider, err_ghi)
+        chung.log(du_an, f"alpha: LỖI GỐC [{lg.loai}] {lg} (sau {n_sl}/{n_du_kien} khung)")
+        raise lg from None
+    for p_ in (err_ghi_p, err_doc_p):
+        try:
+            os.remove(p_)
+        except OSError:
+            pass
     tong = time.time() - t_bd
     kq = {"provider": provider, "khung": n_sl, "ms_suy_luan": round(1000 * t_sl / max(1, n_sl), 1),
           "ms_khung": round(1000 * tong / max(1, n_sl), 1), "ms_hau_ky": round(1000 * dem["post"] / max(1, dem["n"]), 1)}
@@ -765,8 +1134,10 @@ def _tao_ranh_trong(du_an, proxy, a=None, b=None, uu_tien_thap=True, huy=None, p
             pass
         return None
     if n_sl == 0 or not os.path.isfile(tam) or os.path.getsize(tam) < 256:
-        raise RuntimeError(f"alpha: không có khung nào trong {a:.2f}–{b:.2f}s (ffmpeg không trả khung / ghi lỗi)")
+        raise _phan_loai(RuntimeError(f"alpha: không có khung nào trong {a:.2f}–{b:.2f}s (ffmpeg không trả khung / ghi lỗi)"), cache, provider, err_ghi)
     os.replace(tam, dst)
+    if ghi_cm:
+        _ghi_chi_muc_an_toan(du_an, proxy, a, b, dst)
     chung.log(du_an, f"alpha: xong {n_sl} khung {tong:.1f}s — {kq['ms_khung']} ms/khung (suy luận {kq['ms_suy_luan']}, hậu kỳ {kq['ms_hau_ky']}) [{provider}]")
     return dst
 
@@ -777,6 +1148,12 @@ def tach_anh(rgb, muc="cao", provider=None):
     H, W = rgb.shape[:2]
     bgr = cv2.cvtColor(np.ascontiguousarray(rgb), cv2.COLOR_RGB2BGR)
     ref = 1024 if muc == "cao" else 512
+    pv0 = provider or provider_mac_dinh()
+    if _GPU_HONG or chung.chi_cpu() or not _la_gpu(pv0):
+        # 1.2.24: ảnh đơn chạy CPU (máy không card / card hỏng / chỉ CPU) KHÔNG xếp lượt khoá card — khoá chỉ để tránh hai tiến trình
+        # cùng dùng card (DML treo 887A0006). Trước: bìa / mặt nạ xem trước chờ đủ 60 s sau lượt tách sớm cả video (CPU, ưu tiên thấp)
+        # rồi mới chạy CPU 1–7 s (đo hồi quy 18/11: bìa 17,9 → 68,7 s, mặt nạ 1,6 → 122 s)
+        return _tach_anh_1(bgr, W, H, ref, muc, _CPU)
     # 1.2.19: ảnh đơn xếp lượt card; 1.2.20: chờ quá alpha_cho_khoa_anh_giay (60 s, card treo) → chạy CPU, không khoá
     cho = float((chung.cau_hinh() or {}).get("alpha_cho_khoa_anh_giay", 60) or 60)
     khoa = _khoa_gpu(None, cho_toi_da=cho)
@@ -855,12 +1232,17 @@ if __name__ == "__main__":
     import json
     if len(sys.argv) > 1 and sys.argv[1] == "--ranh":   # tiến trình con: --ranh du_an proxy a b provider batch ref
         _, _, da, px, a, b, pv, bt, rf = sys.argv[:9]
+        # 1.2.24 (B4): cha báo ưu tiên (đối số 10; bản cũ không có → thấp như trước). Trước đây con LUÔN tự hạ ưu tiên luồng chính +
+        # hậu kỳ + ffmpeg đọc/ghi kể cả lúc DỰNG (cha gọi uu_tien_thap=False) → bị vẽ chữ / x264 giành CPU: 4–5 s/khung (đo 18/11)
+        uu = (sys.argv[9] != "0") if len(sys.argv) > 9 else True
         kq = {}
         try:
-            d = _tao_ranh_trong(da, px, float(a) if a else None, float(b) if b else None, provider=pv or None,
+            d = _tao_ranh_trong(da, px, float(a) if a else None, float(b) if b else None, uu_tien_thap=uu, provider=pv or None,
                                 batch=int(bt) if bt else None, ref=int(rf) if rf else None, do_toc_do=kq)
         except Exception as ex:
-            print(f"LOI {ex}", flush=True)
+            lg = _phan_loai(ex, os.path.join(da, "cache"), pv or None)     # T3-01: báo cha lỗi GỐC đã phân loại (không để cha đoán là TREO)
+            print(f"LOI {lg}", flush=True)
+            print("@@LOI " + json.dumps({"loai": lg.loai, "thong_bao": str(lg)}, ensure_ascii=False), flush=True)
             sys.exit(2)
         print("@@KQ " + json.dumps({"duong": d, "toc_do": kq}, ensure_ascii=False), flush=True)
         sys.exit(0)

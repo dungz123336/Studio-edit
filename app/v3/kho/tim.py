@@ -27,18 +27,22 @@ from kho import lich_su as _LS         # 1.2.19: ít dùng nhất thắng khi đ
 K1, B = 1.4, 0.7
 CUNG_THU_MUC = 2          # tối đa mục cùng thư mục trong top-k khi da_dang (thiếu thì bù sau)
 DIEM_TUONG_DOI = 0.18     # khi tra theo nghĩa: bỏ mục điểm < 18 % đỉnh loại (đuôi nhiễu)
-BAC_IT_DUNG = 0.08        # mặc định; cấu hình v3.kho.bac_it_dung
+BAC_IT_DUNG = 0.0         # 1.2.23 (K-17): mặc định TẮT 'ít dùng trước' — máy không áp chính sách lặp/tránh lặp (studio trắng), chỉ trả
+#                           da_dung cho AI/kênh tự quyết; người dùng bật bằng cấu hình v3.kho.bac_it_dung (> 0 = bề rộng bậc điểm)
 _khoa = threading.Lock()
 _bo = {"dau": None, "muc": [], "theo_id": {}, "df": {}, "post": {}, "dai": [], "tb": 1.0, "nhom_tk": [], "ten_kd": [],
        "co_dau": [], "theo_loai": {}, "tu_vung": [], "ho": [], "tm": []}
 
 
 def bac_it_dung():
+    """bề rộng bậc điểm (0..1) để xếp 'ít dùng trước' trong cùng bậc; 0 = TẮT (K-17: 1.2.22 đổi 0 thành 0,08 nên không tắt được)"""
     try:
         v = float(_LS.cau_hinh_kho().get("bac_it_dung", BAC_IT_DUNG))
-        return v if v > 0 else BAC_IT_DUNG
     except (TypeError, ValueError):
         return BAC_IT_DUNG
+    if v != v or v < 0:                            # NaN / âm → mặc định
+        return BAC_IT_DUNG
+    return min(v, 1.0)
 
 
 def _cap(tk):
@@ -299,8 +303,9 @@ def _bo_tu(q, tu_ds):
 
 
 def tim(loai=None, nghia="", n=5, tranh=None, cong_dung=None, hop_khung=None, nang_luong=None, dur=None,
-        tranh_ho_so=None, da_dang=True, chi_ai=False):
-    """top-n theo nghĩa, đa dạng, có lọc. Kết quả: dict mục + diem + diem_td + khop + chu_ky + da_dung + dur"""
+        tranh_ho_so=None, da_dang=True, chi_ai=False, it_dung_truoc=None):
+    """top-n theo nghĩa, đa dạng, có lọc. Kết quả: dict mục + diem + diem_td + khop + chu_ky + da_dung + dur.
+    it_dung_truoc (K-17): None = theo cấu hình v3.kho.bac_it_dung (mặc định tắt) · False = tắt · số > 0 = bề rộng bậc cho lời gọi này."""
     _nap()
     tranh = set(tranh or [])
     if tranh_ho_so:
@@ -324,18 +329,30 @@ def tim(loai=None, nghia="", n=5, tranh=None, cong_dung=None, hop_khung=None, na
         q = q2 if (q2 or en) else q
     ds_diem, khop = _diem(q, them=en)
     dem = _LS.dem_toan_may()                       # R3 1.2.21: nạp 1 lần / lượt (trước: da_dang=False → {} → _ket_qua gọi lại từng mục, mỗi lần mở SQLite ~2 ms)
-    if not ds_diem and not q.strip():             # không nghĩa: theo lọc, mục có AI trước, ít dùng trước
+    if it_dung_truoc is None:                      # K-17: chính sách 'ít dùng trước' — mặc định tắt, người dùng/AI bật
+        buoc = bac_it_dung()
+    elif it_dung_truoc is False:
+        buoc = 0.0
+    else:
+        try:
+            buoc = max(0.0, min(1.0, float(it_dung_truoc)))
+        except (TypeError, ValueError):
+            buoc = bac_it_dung()
+    if not ds_diem and not q.strip():             # không nghĩa: theo lọc, mục có AI trước, (bật chính sách: ít dùng trước), theo tên
         ds_diem = [(0.0, i) for i, m in enumerate(muc)]
-        ds_diem.sort(key=lambda x: (0 if muc[x[1]].get("ai") else 1, dem.get(muc[x[1]]["id"], 0), chung.khong_dau(muc[x[1]].get("ten", ""))))
+        ds_diem.sort(key=lambda x: (0 if muc[x[1]].get("ai") else 1, dem.get(muc[x[1]]["id"], 0) if buoc > 0 else 0,
+                                    chung.khong_dau(muc[x[1]].get("ten", ""))))
     # 1.2.19: LỌC TRƯỚC (loại/tránh/công dụng/khung/độ dài) rồi mới xét ràng buộc vật lý, ngưỡng tương đối và bậc ít dùng — bậc tính trên
     # đúng tập ứng viên (không lấy đỉnh của loại khác), ngưỡng không cắt sớm mục điểm cao đứng sau
     ds_diem = [(s_, i) for s_, i in ds_diem if _loc(muc[i], loai_ds, tranh, cong_dung, hop_khung, nang_luong, dur, chi_ai)]
+    he_so_vl = vua_dai = None                      # K-16: hệ số vật lý / lọc độ dài ĐÃ áp → áp cả cho ứng viên CLAP thêm vào sau
     if rb and ds_diem:                             # "tinh", "bùm", "vút", whoosh, pop… → điểm nhân theo số đo vật lý — chỉ SFX
         dau = ds_diem[:300]                        # chỉ ~300 ứng viên đầu (đủ cho n ≤ 60; không nhân cả kho)
         do_duoc = sum(1 for _, i in dau if (muc[i].get("so_do") or {}).get("pho_hz") is not None)
         if do_duoc >= 0.8 * len(dau):              # kho chưa đo xong (máy mới) → không nhân, kẻo tệp chưa đo nổi lên trên tệp đã đo
             ng_to = _TAI.nguong_to([muc[i] for _, i in dau]) if rb.get("to") else None   # 1.2.21: độ to so với phân bố ứng viên
-            dau = sorted(((s_ * _TAI.he_so(muc[i], rb, ng_to), i) for s_, i in dau), key=lambda x: -x[0])
+            he_so_vl = lambda i, ng_to=ng_to: _TAI.he_so(muc[i], rb, ng_to)
+            dau = sorted(((s_ * he_so_vl(i), i) for s_, i in dau), key=lambda x: -x[0])
             ds_diem = dau + ds_diem[300:]
         if rb.get("dai_s") and not dur:            # "ngắn"/"dài"/"xoẹt"… = ĐỘ DÀI đo được → lọc cứng (tra nghĩa bỏ dấu khớp nhầm "ngân" cho "ngắn");
             lo, hi = rb["dai_s"]                   # không đủ ứng viên trong khoảng → giữ như cũ
@@ -345,6 +362,12 @@ def tim(loai=None, nghia="", n=5, tranh=None, cong_dung=None, hop_khung=None, na
             loc_dai = [x for x in ds_diem if _vua(x[1])]
             if len(loc_dai) >= min(n, 3):
                 ds_diem = loc_dai
+                vua_dai = _vua
+    if q.strip() and loai_ds and loai_ds <= {"sfx", "nhac"}:          # 1.2.22: trộn điểm NGHE THẬT (CLAP) với điểm chữ
+        # K-16: ứng viên CLAP thêm vào cũng qua ĐỦ bộ lọc đã áp (cả độ dài 'ngắn'/'xoẹt'/'dài') và nhân cùng hệ số vật lý
+        ds_diem = _tron_nghe(ds_diem, nghia, muc,
+                             lambda i: _loc(muc[i], loai_ds, tranh, cong_dung, hop_khung, nang_luong, dur, chi_ai) and (vua_dai is None or vua_dai(i)),
+                             he_so=he_so_vl)
     # 1.2.21: chuẩn hoá theo ĐỈNH TỪNG LOẠI → diem_td 0..1 (tra "nen,video": loại ít từ khoá không bị loại kia át; ngưỡng/bậc tính trên diem_td)
     dinh = {}
     for s_, i in ds_diem:
@@ -354,8 +377,7 @@ def tim(loai=None, nghia="", n=5, tranh=None, cong_dung=None, hop_khung=None, na
     td = {i: (s_ / dinh[muc[i].get("loai")] if dinh.get(muc[i].get("loai")) else 0.0) for s_, i in ds_diem}
     if q.strip() and not cong_dung and ds_diem and ds_diem[0][0] > 0:   # ngưỡng tương đối theo đỉnh loại (có lọc công dụng thì bộ lọc đã bảo đảm nghĩa)
         ds_diem = [x for x in ds_diem if td[x[1]] >= DIEM_TUONG_DOI]
-    if da_dang and ds_diem and ds_diem[0][0] > 0:  # điểm xấp xỉ nhau (cùng bậc của đỉnh loại) → tệp ÍT DÙNG trên máy này đứng trước
-        buoc = bac_it_dung()
+    if buoc > 0 and da_dang and ds_diem and ds_diem[0][0] > 0:   # người dùng/AI bật: điểm cùng bậc → tệp ÍT DÙNG trên máy đứng trước
         ds_diem.sort(key=lambda x: (-int(td[x[1]] // buoc), dem.get(muc[x[1]]["id"], 0), -x[0]))
     else:
         ds_diem.sort(key=lambda x: -td[x[1]])
@@ -387,7 +409,77 @@ def tim(loai=None, nghia="", n=5, tranh=None, cong_dung=None, hop_khung=None, na
                 break
         ra.sort(key=lambda m: -m["diem_td"])
     if not ra and tranh_ho_so and tranh:          # 1.2.19: lịch sử N video phủ hết loại này (bộ kèm nhỏ) → bỏ lọc tránh thay vì trả rỗng
-        return tim(loai, nghia, n, None, cong_dung, hop_khung, nang_luong, dur, None, da_dang, chi_ai)
+        return tim(loai, nghia, n, None, cong_dung, hop_khung, nang_luong, dur, None, da_dang, chi_ai, it_dung_truoc)
+    return ra
+
+
+def cau_anh(nghia):
+    """câu tra (Việt/Anh) → câu tiếng Anh cho CLAP: từ Anh có sẵn + cụm Việt dịch qua bảng đồng nghĩa (so khớp CÓ DẤU — bỏ dấu thì
+    "phím" = "phim", "màu" = "mẫu"); không có từ nào → ""."""
+    import unicodedata
+    goc = unicodedata.normalize("NFC", str(nghia or "")).lower()
+    tu = re.findall(r"[^\W\d_]+", goc)
+    if "nguoc" not in _CAU_ANH:
+        ng = {}
+        for en, ds in dong_nghia.BANG.items():
+            for v in ds:
+                ng.setdefault(tuple(unicodedata.normalize("NFC", v).lower().split()), set()).add(en)
+        _CAU_ANH["nguoc"] = ng
+    ng = _CAU_ANH["nguoc"]
+    en = [t for t in tu if t in dong_nghia.BANG]
+    for i in range(len(tu)):
+        for k in (3, 2, 1):
+            cum = tuple(tu[i:i + k])
+            if len(cum) == k and cum in ng:
+                en.extend(sorted(ng[cum]))
+    seen, out = set(), []
+    for t in en:
+        if t not in seen:
+            seen.add(t); out.append(t)
+    return " ".join(out)
+
+
+_CAU_ANH = {}
+TRON_NGHE = 0.5           # tỉ trọng điểm nghe thật trong điểm chung (còn lại là điểm chữ BM25)
+
+
+def _tron_nghe(ds_diem, nghia, muc, loc, he_so=None):
+    """điểm chung = (1−w)·điểm chữ/đỉnh + w·độ gần CLAP (chuẩn 0..1 trên tập ứng viên). Ứng viên = mục khớp chữ ∪ 60 mục nghe gần nhất
+    (qua cùng bộ lọc). Chưa có mô hình/chỉ mục nghe hoặc câu không dịch được → giữ nguyên.
+    1.2.23 (K-16): `loc` phải gồm MỌI bộ lọc đã áp cho ds_diem (tim truyền cả lọc độ dài); he_so(i) = hệ số vật lý đã nhân vào điểm chữ
+    → nhân cả phần nghe, để tệp sai chữ ký vật lý (whoosh 6 s cho 'xoẹt ngắn') không lên top nhờ riêng độ gần CLAP."""
+    try:
+        from kho import clap as _C, clap_chi_muc as _CM
+        if not _C.co_san():
+            return ds_diem
+        cm = _CM.nap()
+        en = cau_anh(nghia)
+        if not cm or not en:
+            return ds_diem
+        qv = _C.vec_chu(en)
+    except Exception:
+        return ds_diem
+    cs = cm["chi_so"]
+    sim = {}
+    for i, m in enumerate(muc):
+        k = cs.get(m.get("id"))
+        if k is not None and m.get("loai") in ("sfx", "nhac"):
+            sim[i] = float(cm["vec"][k] @ qv)
+    if not sim:
+        return ds_diem
+    co = {i for _, i in ds_diem}
+    them = [i for i in sorted(sim, key=lambda i: -sim[i]) if i not in co and loc(i)][:60]
+    ung = [(s_, i) for s_, i in ds_diem] + [(0.0, i) for i in them]
+    dinh = max([s_ for s_, _ in ung] + [1e-9])
+    vs = [sim[i] for _, i in ung if i in sim]
+    lo, hi = (min(vs), max(vs)) if vs else (0.0, 1.0)
+    ra = []
+    for s_, i in ung:
+        c = (sim[i] - lo) / (hi - lo + 1e-9) if i in sim else 0.0
+        if he_so is not None:
+            c *= he_so(i)
+        ra.append(((1 - TRON_NGHE) * s_ / dinh + TRON_NGHE * c, i))
+    ra.sort(key=lambda x: -x[0])
     return ra
 
 
@@ -395,6 +487,13 @@ def _ket_qua(m, s, s_td, khop, dem):
     """mục + diem (thô) + diem_td (0..1 theo đỉnh loại) + khop + chu_ky (chuỗi vật lý, MỌI loại) + da_dung (số dự án trên máy, 12 tháng) + dur"""
     r = dict(m, diem=round(s, 2), diem_td=round(s_td, 3), khop=sorted(khop))
     r["chu_ky"] = _TAI.mo_ta_muc(m)
+    try:                                           # 1.2.22: nhãn NGHE THẬT (CLAP) nếu đã lập chỉ mục nghe
+        from kho import clap_chi_muc as _CM
+        cm = _CM.nap() if m.get("loai") in ("sfx", "nhac") else None
+        if cm and cm["nhan"].get(m["id"]):
+            r["nghe"] = ", ".join(x[0] for x in cm["nhan"][m["id"]])
+    except Exception:
+        pass
     r["da_dung"] = (dem if dem is not None else _LS.dem_toan_may()).get(m["id"], 0)
     d = (m.get("so_do") or {}).get("dur")
     r["dur"] = round(float(d), 2) if d is not None else None

@@ -4,7 +4,9 @@ Tệp này dùng hai cách:
 1. Luồng tab Học (`cau_noi.py hoc-chuan-bi`): AI (Claude chính) mở tệp này khi thấy dòng "AI: đọc …HUONG-DAN-AI.md" trên đầu ảnh
    `bang-su-kien-dong-hoc-N.jpg`, rồi làm đúng các bước dưới cho từng thư mục video (mọi ảnh `bang-su-kien-*.jpg` được in ra,
    gồm bảng khung dày, dải soi và cận chữ).
-2. `hoc/hoc.py hoc()` (gọi `claude -p`): phần sau dấu `---8<---` là khuôn prompt, các `{...}` được máy điền.
+2. Bộ thử nội bộ `kiem_thu/hoc_vong.py` (qua `hoc.prompt_ai`, không có trong gói bán): phần sau dấu `---8<---` là khuôn prompt,
+   các `{...}` được máy điền. Studio KHÔNG có đường ghi thẳng style-spec.json của hồ sơ: bài học chỉ lưu qua
+   `cau_noi.py hoc-chuan-bi` → `hoc-luu` (có kiểm schema). (1.2.23 J-09: hàm `hoc()` cũ đã gỡ.)
 
 Nguyên tắc: Studio KHÔNG mang gu. Spec là CÁCH LÀM của video mẫu, do MÁY ĐO; AI chỉ xác nhận bằng mắt, sửa chỗ máy đo sai
 (có lý do), và điền phần máy không đo được (nhóm font, sfx, bìa). Không chép chữ/logo/mặt/giọng. Khi dựng, spec được ÁNH XẠ
@@ -71,9 +73,12 @@ viết `style-spec.json` TỪ SỐ ĐO, mắt chỉ để XÁC NHẬN. Không đ
      `hoa` theo đa số, `dam` từ `dam_uoc` (ước theo độ dày nét — xác nhận bằng mắt trên ảnh cận chữ; lệch rõ thì theo mắt và ghi lý do).
      `nhom_font` (sans_dam/sans_thuong/serif/display/viet_tay/mono) và `so_font_khac_nhau` lấy từ mô tả FONT ở bước 0 trên ảnh cận chữ.
    - `palette`: màu đo được (`mau_chu`, `nen.mau`) — nhan = màu bão hoà nổi bật nhất, sang = chữ sáng, toi = nền tối/viền. Không bịa màu.
-   - TỪNG VAI trong `type_scale` còn có: `mau` (màu chữ của vai đó — lấy từ cận chữ, vd tiêu đề cam #FA5B4C, phụ đề trắng), `vien` (true/false), `bong` (true/false), `nen_mau` (màu nền thẻ sau chữ nếu có), `font_goi_y` (mô tả font NHÌN THẤY, vd "sans đậm hẹp", "script viết tay nghiêng", "serif italic" — máy tra kho font theo mô tả này). Đây là thứ máy áp lại đúng từng vai khi dựng — ghi đủ.
-   - `graphics_vocab`: `the` từ `nen` (pill/rect/circle, `bo` px@1080, `nen_mo`, `co_vien`), `chu` (vien/bong/nen_khoi/gradient/hoa) theo
-     đa số số đo; máy hay bỏ sót viền mảnh/bóng mờ/nền thẻ → ảnh cận chữ THẤY rõ thì ghi theo ảnh (nêu lý do trong `ghi_chu`).
+   - TỪNG VAI trong `type_scale` còn có: `mau` (màu chữ của vai đó, `#RRGGBB` — lấy từ số đo `mau_chu` / ảnh cận chữ của đúng vai đó), `vien` (true/false), `bong` (true/false), `nen_mau` (màu nền thẻ sau chữ nếu có), `font_goi_y` (mô tả font NHÌN THẤY, vd "sans đậm hẹp", "script viết tay nghiêng", "serif italic" — máy tra kho font theo mô tả này). Đây là thứ máy áp lại đúng từng vai khi dựng — ghi đủ.
+   - `graphics_vocab`: `the` từ `nen` (pill/rect/circle, `bo` px@1080, `nen_mo`, `co_vien`, `nen_mau`), `chu` (vien/bong/nen_khoi/gradient/hoa) theo
+     đa số số đo. `the.nen_mau` = màu NỀN THẺ đo được (`tinh.nen.mau` của sự kiện có thẻ/pill; spec máy đã ghi khi đo được), chuỗi
+     `#RRGGBB` hoặc `#RRGGBBAA` (AA khi nền mờ `nen_mo`); không thấy thẻ / không đo được thì BỎ trường (không lấy màu chữ hay
+     `palette.toi` thay — máy để trống cho quyết định kênh).
+     Chung cho `graphics_vocab`: máy hay bỏ sót viền mảnh/bóng mờ/nền thẻ → ảnh cận chữ THẤY rõ thì ghi theo ảnh (nêu lý do trong `ghi_chu`).
      Đồ hoạ (`vai: do_hoa`) chỉ tính khi ảnh xác nhận là đồ hoạ phủ thật; `duong`, `hinh_minh_hoa`, `nen_moi` theo những gì thấy.
    - `rhythm_rules`: `giay_moi_lop_chu` = `tong_hop.chu_giay_tv`, `so_lop_dong_thoi_toi_da`, `khoang_trong_toi_da_giay`, `hook_giay`
      Thêm `karaoke` (phụ đề có tô màu từ đang nói không — nhìn dải soi) và `phu_de_hien`: "dan" = từng từ hiện ra rồi ở lại (word-by-word), "noi" = cả cụm hiện + tô từ đang nói, "cum" = cả cụm hiện, không tô.

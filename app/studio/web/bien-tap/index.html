@@ -1,0 +1,217 @@
+<!doctype html>
+<!-- © 2026 Studio dựng video. STUDIO-DUNG-VIDEO · BAN QUYEN. Phần mềm có bản quyền. -->
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trình chỉnh sửa — GENoS Studio</title>
+<style>
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 400; font-display: swap; src: local("Be Vietnam Pro"), local("BeVietnamPro-Regular"), url("/phong-chu/BeVietnamPro-Regular.ttf") format("truetype"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 500; font-display: swap; src: local("Be Vietnam Pro Medium"), local("BeVietnamPro-Medium"), url("/phong-chu/BeVietnamPro-Medium.ttf") format("truetype"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 600; font-display: swap; src: local("Be Vietnam Pro SemiBold"), local("BeVietnamPro-SemiBold"), url("/phong-chu/BeVietnamPro-SemiBold.ttf") format("truetype"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 700; font-display: swap; src: local("Be Vietnam Pro Bold"), local("BeVietnamPro-Bold"), url("/phong-chu/BeVietnamPro-Bold.ttf") format("truetype"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 600; font-display: swap; src: local("Barlow Condensed SemiBold"), local("BarlowCondensed-SemiBold"), url("/phong-chu/BarlowCondensed-SemiBold.ttf") format("truetype"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 700; font-display: swap; src: local("Barlow Condensed Bold"), local("BarlowCondensed-Bold"), url("/phong-chu/BarlowCondensed-Bold.ttf") format("truetype"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 800; font-display: swap; src: local("Barlow Condensed ExtraBold"), local("BarlowCondensed-ExtraBold"), url("/phong-chu/BarlowCondensed-ExtraBold.ttf") format("truetype"); }
+</style>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/bien-tap/bien-tap.css">
+<link rel="stylesheet" href="/genos.css">
+<script>try{document.documentElement.dataset.gd=localStorage.getItem("genos_gd")||"dem"}catch(e){document.documentElement.dataset.gd="dem"}</script>
+</head>
+<body class="bt">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-dong" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-hoan" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+  <symbol id="i-lai" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></symbol>
+  <symbol id="i-chu" viewBox="0 0 24 24"><path d="M5 7V4h14v3M12 4v16M9 20h6"/></symbol>
+  <symbol id="i-am" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
+  <symbol id="i-loi" viewBox="0 0 24 24"><path d="M4 6h16M4 10h16M4 14h10M4 18h7"/></symbol>
+  <symbol id="i-ai" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></symbol>
+  <symbol id="i-do" viewBox="0 0 24 24"><path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/></symbol>
+  <symbol id="i-lui" viewBox="0 0 24 24"><path d="M6 5v14"/><path d="M18 6v12l-9-6z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-toi" viewBox="0 0 24 24"><path d="M18 5v14"/><path d="M6 6v12l9-6z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-phat" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-dung" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-cat" viewBox="0 0 24 24"><circle cx="6" cy="7" r="3"/><circle cx="6" cy="17" r="3"/><path d="M8.6 8.6 20 18M8.6 15.4 20 6"/></symbol>
+  <symbol id="i-nhan-ban" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-xoa" viewBox="0 0 24 24"><path d="M4 7h16M10 7V4h4v3M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-nam-cham" viewBox="0 0 24 24"><path d="M6 3v8a6 6 0 0 0 12 0V3"/><path d="M6 7h4V3M14 3v4h4"/></symbol>
+  <symbol id="i-vua" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-tru" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-cong" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-xuat" viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></symbol>
+  <symbol id="i-xem" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10 9v6l5-3z"/></symbol>
+  <symbol id="i-chon" viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-2 6z"/></symbol>
+  <symbol id="i-kho" viewBox="0 0 24 24"><path d="M4 7.5 12 4l8 3.5-8 3.5z"/><path d="M4 12l8 3.5 8-3.5M4 16.5 12 20l8-3.5"/></symbol>
+  <symbol id="i-hieu" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="4"/><path d="M3 21l4-7 4 7zM13 13h8v8h-8z"/></symbol>
+  <symbol id="i-cc" viewBox="0 0 24 24"><rect x="2" y="6" width="8" height="12" rx="1.5"/><rect x="14" y="6" width="8" height="12" rx="1.5"/><path d="M10 12h4M12.5 10.5 14 12l-1.5 1.5"/></symbol>
+  <symbol id="i-anh" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></symbol>
+  <symbol id="i-giong" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/></symbol>
+  <symbol id="i-mau" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-tai-len" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+</svg>
+<header class="bt-dau">
+  <button class="nut-o" id="nutDong" title="Đóng trình chỉnh sửa (Esc) — mọi thay đổi đã tự lưu"><svg class="ic"><use href="#i-dong"/></svg></button>
+  <div class="bt-ten">
+    <b id="tenDuAn">Trình chỉnh sửa</b>
+    <span id="luuChip" class="luu-chip" data-tt="mo"><i></i><span>Đang mở dự án…</span></span>
+  </div>
+  <div class="bt-hoan">
+    <button id="nutHoanTac" class="nut-o" title="Hoàn tác (Ctrl+Z)" disabled><svg class="ic"><use href="#i-hoan"/></svg></button>
+    <button id="nutLamLai" class="nut-o" title="Làm lại (Ctrl+Shift+Z)" disabled><svg class="ic"><use href="#i-lai"/></svg></button>
+  </div>
+  <div class="bt-dau-phai">
+    <span id="trangThai" class="bt-mo"></span>
+    <button id="nutXemBan" class="nut-vien" title="Xem bản đã dựng gần nhất (có nhạc, tiếng động, màu)"><svg class="ic"><use href="#i-xem"/></svg><span id="chuXemBan">Xem bản đã dựng</span></button>
+    <button id="nutDung" class="nut-nhan" title="Máy dựng bản đầy đủ nét gốc rồi giao ra thư mục giao"><svg class="ic"><use href="#i-xuat"/></svg>Xuất video</button>
+  </div>
+</header>
+
+<main class="bt-tren">
+  <section class="khoi thu-vien" aria-label="Thư viện">
+    <nav class="ray" id="ray">
+      <button data-thu="chu" class="dang" title="Chữ"><svg class="ic"><use href="#i-chu"/></svg><span>Chữ</span></button>
+      <button data-thu="hieu" title="Hiệu ứng, thẻ, đồ hoạ"><svg class="ic"><use href="#i-hieu"/></svg><span>Hiệu ứng</span></button>
+      <button data-thu="cc" title="Chuyển cảnh"><svg class="ic"><use href="#i-cc"/></svg><span>Chuyển cảnh</span></button>
+      <button data-thu="media" title="Ảnh &amp; video"><svg class="ic"><use href="#i-anh"/></svg><span>Ảnh, video</span></button>
+      <button data-thu="kho" title="Toàn bộ kho tài nguyên"><svg class="ic"><use href="#i-kho"/></svg><span>Kho</span></button>
+      <button data-thu="am" title="Âm thanh"><svg class="ic"><use href="#i-am"/></svg><span>Âm thanh</span></button>
+      <button data-thu="loi" title="Lời thoại"><svg class="ic"><use href="#i-loi"/></svg><span>Lời thoại</span></button>
+      <button data-thu="ai" title="Nhờ AI"><svg class="ic"><use href="#i-ai"/></svg><span>Nhờ AI</span></button>
+      <button data-thu="do" title="Số đo"><svg class="ic"><use href="#i-do"/></svg><span>Số đo</span></button>
+    </nav>
+    <div class="thu-than">
+      <div class="thu" id="thu-chu">
+        <h3>Chữ</h3>
+        <p class="bt-goi-y">Bấm để thêm ở đầu phát — hoặc kéo thả lên khung hình / dòng thời gian.</p>
+        <div class="luoi-mau" id="mauChu"></div>
+        <h4 class="tieu-nho">Chữ hiệu ứng</h4>
+        <div class="luoi-anh" id="mauChuHieu"></div>
+      </div>
+      <div class="thu" id="thu-hieu" hidden>
+        <h3>Hiệu ứng</h3>
+        <p class="bt-goi-y">Thẻ, đồ hoạ, sơ đồ, giao diện, khung ảnh… do máy dựng vẽ. Kéo lên hình hoặc dòng thời gian; sửa chữ, màu ở bảng bên phải.</p>
+        <div class="loc-chip" id="locHieu"></div>
+        <input id="timHieu" class="o-tim" placeholder="Tìm: sơ đồ, đếm, bảng giá…" autocomplete="off">
+        <div class="luoi-anh" id="dsHieu"></div>
+      </div>
+      <div class="thu" id="thu-cc" hidden>
+        <h3>Chuyển cảnh</h3>
+        <p class="bt-goi-y">Kéo vào <b>chỗ nối</b> giữa hai đoạn video (máy tự hút vào mối nối gần nhất) — hoặc bấm nút ◆ ở mối nối trên dòng thời gian rồi chọn ở đây.</p>
+        <div class="the-nho" id="ccDich" hidden></div>
+        <h4 class="tieu-nho">Nhanh</h4>
+        <div class="luoi-cc" id="ccNhanh"></div>
+        <h4 class="tieu-nho">Mẫu chuyển cảnh</h4>
+        <div class="luoi-anh" id="ccMau"></div>
+      </div>
+      <div class="thu" id="thu-media" hidden>
+        <h3>Ảnh &amp; video</h3>
+        <button id="nutNhapTep" class="nut-nhan rong"><svg class="ic"><use href="#i-tai-len"/></svg> Thêm ảnh / video từ máy</button>
+        <p class="bt-goi-y">Hoặc kéo tệp từ máy thả thẳng vào trình chỉnh sửa. Kéo ảnh / video lên dòng thời gian = phủ cả khung (B-roll); thả lên hình = ảnh nhỏ tại chỗ thả.</p>
+        <h4 class="tieu-nho">Của bạn</h4>
+        <div class="luoi-anh rong" id="dsTuLieu"></div>
+        <h4 class="tieu-nho">Kho</h4>
+        <div class="phan-doan" id="khoMedia"><button data-v="anh" class="dang">Ảnh</button><button data-v="nen">Nền</button><button data-v="icon">Icon</button><button data-v="video">Video</button></div>
+        <div class="luoi-anh rong" id="dsKhoMedia"></div>
+      </div>
+      <div class="thu" id="thu-am" hidden>
+        <h3>Âm thanh</h3>
+        <div class="phan-doan" id="khoLoai"><button data-v="sfx" class="dang">Tiếng động</button><button data-v="nhac">Nhạc nền</button><button data-v="cua_ban">Của bạn</button></div>
+        <input id="khoTim" class="o-tim" placeholder="Tìm: whoosh, ting, lofi…" autocomplete="off">
+        <div id="khoDs" class="ds-kho"></div>
+      </div>
+      <div class="thu" id="thu-kho" hidden>
+        <h3>Kho tài nguyên</h3>
+        <div class="kho-tab" id="khoTab"></div>
+        <input id="khoTimTat" class="o-tim" placeholder="Tìm trong loại đang chọn…" autocomplete="off">
+        <div id="khoNoi" class="kho-noi"></div>
+        <p class="bt-goi-y" id="khoKhac"></p>
+      </div>
+      <div class="thu" id="thu-loi" hidden>
+        <h3>Lời thoại</h3>
+        <p class="bt-goi-y">Bấm một chữ để nhảy tới. Kéo qua nhiều chữ rồi bấm Cắt — video và mọi lớp phía sau tự dời theo.</p>
+        <button id="nutCatLoi" class="nut-nhan rong" disabled><svg class="ic"><use href="#i-cat"/></svg> Cắt đoạn đã chọn</button>
+        <div id="bangLoi" class="bang-loi"></div>
+      </div>
+      <div class="thu" id="thu-ai" hidden>
+        <h3>Nhờ AI</h3>
+        <p class="bt-goi-y">Đang chọn lớp nào thì AI sửa đúng lớp đó. Chỗ bạn đã tự sửa được giữ nguyên.</p>
+        <div id="chonAI" class="the-nho"></div>
+        <textarea id="oAI" rows="4" placeholder="VD: làm chữ này nổi hơn · thêm tiếng động khi chữ hiện · nhạc nhỏ lại"></textarea>
+        <button id="nutAI" class="nut-nhan rong">Gửi cho AI</button>
+        <div id="tinAI" class="tin-ai"></div>
+      </div>
+      <div class="thu" id="thu-do" hidden>
+        <h3>Số đo</h3>
+        <div id="tab-do"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="khoi trinh-phat" aria-label="Trình phát">
+    <div class="khoi-dau"><b>Trình phát</b><span id="chuKhung" class="bt-mo"></span></div>
+    <div class="san" id="san">
+      <div class="bt-khung" id="khung">
+        <div class="cat-nen"><video id="nen" playsinline preload="auto"></video></div>
+        <canvas id="phu"></canvas>
+        <div id="vungAT" class="vung-at" hidden><i class="t"></i><i class="p"></i><i class="d"></i></div>
+        <div id="duongCan"></div>
+        <div id="lopHop"></div>
+        <div id="choNen" class="cho-nen"><i></i><span>Đang chuẩn bị bản xem…</span></div>
+      </div>
+    </div>
+    <div class="dieu-khien">
+      <span id="dongHo" class="dong-ho"><b>00:00.0</b> / 00:00.0</span>
+      <div class="dk-giua">
+        <button id="nutLui" class="nut-o" title="Lùi 1 khung (←) · Shift = 1 giây"><svg class="ic"><use href="#i-lui"/></svg></button>
+        <button id="nutPhat" class="nut-phat" title="Phát / dừng (Space)"><svg class="ic"><use href="#i-phat"/></svg></button>
+        <button id="nutToi" class="nut-o" title="Tới 1 khung (→) · Shift = 1 giây"><svg class="ic"><use href="#i-toi"/></svg></button>
+      </div>
+      <div class="dk-phai">
+        <button id="nutVungAT" class="nut-tron" title="Hiện vùng bị giao diện TikTok / Reels che">Vùng an toàn</button>
+        <span class="nut-tron tinh" id="tiLe">9:16</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="khoi thuoc-tinh" aria-label="Thuộc tính">
+    <nav class="the-tab" id="theThuoc"></nav>
+    <div id="tab-thuoc" class="thuoc-than"></div>
+  </section>
+</main>
+
+<div class="chia" id="chia" title="Kéo để đổi chiều cao dòng thời gian"><i></i></div>
+
+<section class="khoi dong-tg" id="dongTg" aria-label="Dòng thời gian">
+  <div class="cong-cu">
+    <div class="nhom">
+      <button id="nutTach" class="nut-cc" title="Tách ở đầu phát (Ctrl+B)"><svg class="ic"><use href="#i-cat"/></svg>Tách</button>
+      <button id="nutNhanBan" class="nut-cc" title="Nhân bản (Ctrl+D)"><svg class="ic"><use href="#i-nhan-ban"/></svg>Nhân bản</button>
+      <button id="nutXoa" class="nut-cc" title="Xoá (Delete)"><svg class="ic"><use href="#i-xoa"/></svg>Xoá</button>
+      <span class="vach"></span>
+      <button id="nutThemChu" class="nut-cc" title="Thêm chữ ở đầu phát"><svg class="ic"><use href="#i-chu"/></svg>Thêm chữ</button>
+    </div>
+    <div class="nhom">
+      <button id="nutNamCham" class="nut-cc bat" title="Nam châm: kéo đoạn sẽ hút vào đầu phát, mép đoạn khác, mép chữ"><svg class="ic"><use href="#i-nam-cham"/></svg>Nam châm</button>
+      <span class="vach"></span>
+      <button id="nutThuNho" class="nut-o nho" title="Thu nhỏ dòng thời gian (−)"><svg class="ic"><use href="#i-tru"/></svg></button>
+      <input id="phong" type="range" min="0" max="100" step="1" value="40" title="Phóng dòng thời gian (Ctrl + lăn chuột)">
+      <button id="nutPhongTo" class="nut-o nho" title="Phóng to dòng thời gian (+)"><svg class="ic"><use href="#i-cong"/></svg></button>
+      <button id="nutVua" class="nut-cc" title="Vừa khung"><svg class="ic"><use href="#i-vua"/></svg>Vừa</button>
+    </div>
+  </div>
+  <div class="tg" id="tg">
+    <div class="tg-cuon" id="tgCuon">
+      <div id="ranh"></div>
+      <div class="dau-phat" id="dauPhat"><i title="Kéo để tua"></i></div>
+      <div class="duong-hut" id="duongHut" hidden></div>
+    </div>
+  </div>
+</section>
+<div id="bao" class="bt-bao" hidden></div>
+<div id="thaTep" class="tha-tep" hidden><div><svg class="ic"><use href="#i-tai-len"/></svg><b>Thả để thêm vào video</b><span>ảnh · video · âm thanh</span></div></div>
+<script src="/bien-tap/bien-tap.js"></script>
+<script src="/genos.js"></script>
+</body>
+</html>

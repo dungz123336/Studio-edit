@@ -1,5 +1,5 @@
 <!--
-  © 2026 Studio dựng video. STUDIO-DUNG-VIDEO · BAN QUYEN.
+  © 2026 GENoS Studio. STUDIO-DUNG-VIDEO · BAN QUYEN.
   Phần mềm có bản quyền. CẤM sao chép, sửa đổi, dịch ngược, phân phối lại dưới mọi hình thức.
   Mọi hành vi dùng/chia sẻ trái phép đều bị truy vết theo mã bản quyền gắn trong bản giao.
 -->
@@ -23,10 +23,10 @@ uv run --python 3.12 --no-project ~/.claude/skills/tro-ly-edit-video/studio/bac_
 ~/.claude/skills/tro-ly-edit-video/.venv/bin/python ~/.claude/skills/tro-ly-edit-video/scripts/ban_quyen.py kich-hoat <MÃ>
 ```
    (Windows: `.venv\Scripts\python.exe scripts\ban_quyen.py kich-hoat <MÃ>` trong thư mục skill — hoặc nhập mã ở góc dưới trái Studio)
-5. Mở Studio: `.venv/bin/python studio/mo.py` (bộ cài đã tạo lối tắt "Studio dựng video" ngoài Desktop) → chọn kênh → Việc mới →
+5. Mở Studio: `.venv/bin/python studio/mo.py` (bộ cài đã tạo lối tắt "GENoS Studio" ngoài Desktop) → chọn kênh → Việc mới →
    thả video vào ô chat → gõ yêu cầu. Hoặc mở Claude Code, kéo file quay vào, gõ: **"dựng video này"**.
 
-Xong. Chi tiết ở `CAI-DAT.md`. Linux: chưa có bộ cài và chưa hỗ trợ xuất CapCut (CapCut không có bản Linux).
+Xong. Chi tiết ở `CAI-DAT.md`. Linux: chưa có bộ cài.
 
 ## Nói thế nào cho ra việc
 
@@ -53,7 +53,7 @@ rồi bảo làm lại. Nói rõ chỗ sai luôn nhanh hơn tả chung chung.
 2. **Quyết định kênh** — lần đầu với một kênh, AI viết `quyet-dinh.json` (font, màu, cỡ chữ, phụ đề, hoạt ảnh…) cho kênh đó; góp ý của bạn sửa vào đây
 3. **Biên kịch + dựng** — AI viết công thức, máy dựng: cắt, phụ đề, chữ, cảnh trám, nhạc và SFX cân theo số đo
 4. **Kiểm** — đồng bộ hình/tiếng · hình · âm lượng (máy chỉ đo và chặn lỗi vật lý, không tự chọn gu)
-5. **Giao** — thư mục riêng, video + ảnh bìa; xuất project CapCut nếu máy có CapCut
+5. **Giao** — thư mục riêng, video + ảnh bìa (Studio không có nút xuất project CapCut — muốn sửa tiếp bằng CapCut thì kéo video đã giao vào CapCut)
 
 Toàn bộ chạy **trên máy bạn**. Video không được gửi đi đâu.
 
@@ -72,5 +72,4 @@ dự án, số luồng, chỉ CPU, dọn rác) ở hộp Máy trong Studio hoặ
 | Nhận dạng giọng lỗi | `CAI-DAT.md` mục 2 — phải Python 3.12 (bác sĩ máy tự cài) |
 | Máy chậm, nóng | hộp Máy → "Chỉ CPU" / giảm số luồng |
 | Ổ đầy | hộp Máy → khối Dung lượng → dọn rác |
-| CapCut không mở project | mở CapCut, tạo một dự án trống, thoát, xuất lại; hoặc dùng gói tách lớp `7-capcut/HUONG-DAN.txt` |
 | Nhạc át lời | `nao/goc/5-am-thanh.md` |

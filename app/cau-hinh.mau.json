@@ -1,8 +1,8 @@
 {
- "_ban_quyen": "© 2026 Studio dựng video. STUDIO-DUNG-VIDEO · BAN QUYEN. Cấm sao chép/sửa/phân phối lại.",
- "_doc": "Hồ sơ thương hiệu. Mỗi người sửa file này theo mình, không sửa script.",
+ "_ban_quyen": "© 2026 GENoS Studio. STUDIO-DUNG-VIDEO · BAN QUYEN. Cấm sao chép/sửa/phân phối lại.",
+ "_doc": "Cấu hình MÁY (chung mọi hồ sơ trên máy này): kho ở đâu, máy chủ cập nhật, CapCut, lõi v3. 1.2.23 (Studio trắng): KHÔNG mang gu của người bán — font, màu, nhịp, mức âm, kiểu bìa đến từ hồ sơ kênh / AI theo từng video.",
  "kenh": {
-  "ten": "Kênh của bạn",
+  "ten": "",
   "seri": "",
   "ngon_ngu": "vi"
  },
@@ -12,10 +12,6 @@
   "_doc": "Bộ cài tự điền. Mac mặc định ~/Movies/VideoKit-Free · Windows ~/Videos/VideoKit-Free.",
   "_bo_mua": "Bộ tài nguyên bạn tự mua thêm (tuỳ chọn) — trỏ tới thư mục của nó."
  },
- "may": {
-  "che_do": "chuan",
-  "_doc": "nhanh = máy yếu, dựng gấp. chuan = mặc định. ky = chậm, chất nhất. Xem kho/may-yeu.md."
- },
  "chu": {
   "phu_de": "",
   "title_to": "",
@@ -24,9 +20,6 @@
  },
  "mau": {
   "nhan": "",
-  "chu_chinh": "",
-  "nen_card": "",
-  "vien": "",
   "_doc": "Để trống: màu nhấn suy từ bối cảnh video / màu kênh trong hồ sơ. Không có màu 'nhà' của app."
  },
  "logo": {
@@ -36,43 +29,18 @@
  "quay": {
   "may": "",
   "profile_mau": "thuong",
-  "_doc": "profile_mau = 'thuong' thì KHÔNG áp LUT. Đổi thành 'dlog' mới dùng LUT."
- },
- "dung": {
-  "toc_do": 1.1,
-  "giu_nghi": 0.2,
-  "giu_nghi_dai": 0.28,
-  "nguong_lang": 0.33,
-  "khung_hinh": 30,
-  "kich_thuoc": [
-   1080,
-   1920
-  ]
- },
- "am_thanh": {
-  "giong": -16,
-  "nhac": -34,
-  "nhan": -27,
-  "chuyen_canh": -30,
-  "giao_dien": -29,
-  "dich_cuoi": -15.5,
-  "dinh_that": -2.0
+  "_doc": "profile_mau = 'thuong' thì KHÔNG áp LUT (giữ màu gốc video). Đổi thành 'dlog' mới dùng LUT."
  },
  "bia": {
-  "kieu": "hai-dong",
-  "cat_tiktok": [
-   240,
-   1680
-  ],
-  "le_duoi": 100,
-  "mo_tu_y": 880
+  "kieu": "",
+  "_doc": "Để trống = mỗi hồ sơ / AI thiết kế bìa riêng (không có kiểu bìa 'nhà' của app)."
  },
  "ban_giao": {
   "thu_muc": "~/Downloads",
   "moi_video_mot_thu_muc": true
  },
  "cap_nhat": {
-  "goc": "https://aizening.com/skill/edit-video/studio/update",
+  "goc": "https://editvideo.genos.vn/studio/update",
   "_doc": "Máy chủ bản quyền + cập nhật của người bán. Mã bản quyền nhập bằng scripts/ban_quyen.py kich-hoat <MÃ>."
  }
 }

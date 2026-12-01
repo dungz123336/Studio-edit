@@ -8,16 +8,17 @@ kiem(du_an, ke_hoach) -> kiem.json {"loi":[{id,lop,t,mo_ta}], "may_sua":[...], "
     (không dùng vị trí mặt giả); phụ đề ước theo ke_hoach["phu_de"] (đã điền từ quyết định kênh), không có số riêng; luật nghề
     (sfx_lap, mat_do_lop_moi, khoang_tho, so_kieu, trinh_dien) mặc định TẮT, bật thì chỉ in SỐ ĐO so với ngưỡng hồ sơ, không câu khuyên;
     `so_do_nghe` luôn in số đo (thông tin). Lỗi/cảnh báo của chuẩn hoá (loi_chuan_hoa, canh_bao_chuan_hoa) gộp vào kết quả.
-kiem_ky_thuat(video) -> {"khung_den","dong_bang","lufs","peak","loi","canh_bao"}  (1 lượt ffmpeg 540p 4 fps + ebur128)
+kiem_ky_thuat(video) -> {"khung_den","dong_bang","lufs","peak","loi","canh_bao","xong","chua_du"?}  (1 lượt ffmpeg 540p 4 fps + ebur128,
+    1.2.23: có tiến độ + canh treo; chưa đo xong → loi kiem_ky_thuat_khong_xong, không còn coi là đạt)
 """
-import json, math, os, re, statistics, sys, time
+import json, math, os, re, statistics, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import chung
 
 NAO = os.path.dirname(os.path.abspath(__file__))
 try:
-    from ai.cong_thuc import tp_sang_goc, goc_sang_tp, font_du_dau
+    from ai.cong_thuc import tp_sang_goc, goc_sang_tp, font_du_dau, font_du_chu
 except Exception:  # dự phòng nếu ai/ chưa import được
     def tp_sang_goc(cat, t):
         d = 0.0
@@ -37,6 +38,9 @@ except Exception:  # dự phòng nếu ai/ chưa import được
         return None
 
     def font_du_dau(p):
+        return True
+
+    def font_du_chu(p, text):
         return True
 
 
@@ -406,7 +410,9 @@ def kiem(du_an, ke_hoach):
                 cao = (hop[3] - hop[1]) * thu_min
                 cho_len = mat_px[1] - AT[1]
                 cho_xuong = AT[3] - mat_px[3]
-                duoc = (cho_len >= cao) if ay_ <= 0.34 else (cho_xuong >= cao) if ay_ >= 0.66 else max(cho_len, cho_xuong) >= cao     # R2: neo giữa cũng chặn khi không phía nào đủ chỗ (bỏ `or True`)
+                rong = (hop[2] - hop[0]) * thu_min
+                # 1.2.24 (B6): engine giờ thử cả các phía khác của mặt khi phía neo hết chỗ → chỉ chặn khi KHÔNG phía nào vừa
+                duoc = max(cho_len, cho_xuong) >= cao or max(mat_px[0] - AT[0], AT[2] - mat_px[2]) >= rong
                 if not duoc:
                     loi.append({"id": "de_mat", "lop": lid, "t": lop["t0"], "mo_ta": f"khối che mặt (mắt–cằm) trong [{lop['t0']}, {lop['t1']}]; phía neo `{anchor}` còn {(cho_len if ay_ <= 0.34 else cho_xuong):.0f}px, khối cao {hop[3] - hop[1]:.0f}px (thu tới ×{thu_min:.2f} vẫn không vừa)"})
                 else:
@@ -496,17 +502,30 @@ def kiem(du_an, ke_hoach):
                 canh_bao.append({"id": "doc_khong_kip", "lop": "phu_de", "mo_ta": f"{vi_pham}/{tong} cụm phụ đề < {ng_pd} s/từ (nhịp của người nói; toi_da_chu hiện {pd.get('toi_da_chu')})"})
 
     # ---- font
+    # 1.2.23 (I-23): lớp có chữ → kiểm glyph theo CHÍNH chữ của lớp (font_du_chu, như cong_thuc đã duyệt) — chữ tiếng Anh/Hàn/không dấu
+    # không còn bị bắt đổi font vì bộ ký tự tiếng Việt; chỉ lớp không có chữ mới kiểm theo bộ dấu tiếng Việt (font_du_dau).
     fonts = set()
     for l in kh.get("lop") or []:
         fd = (l.get("kieu_dang") or {}).get("font_duong") or ((l.get("kieu_dang") or {}).get("chu") or {}).get("font_duong")
-        if fd:
+        if fd and not os.path.isfile(fd):             # 1.4.2 (L04-2): tệp font đã giải nay không còn (ổ rút / kho dời) → chặn, nói đúng lý do
+            loi.append({"id": "font_mat", "lop": l["id"], "t": l["t0"], "mo_ta": f"không thấy tệp font {fd} (ổ ngoài đã rút / thư mục đã dời)"})
+        elif fd:
             fonts.add(fd)
-            if not font_du_dau(fd):
+            text = (l.get("noi_dung") or {}).get("text") if isinstance(l.get("noi_dung"), dict) else None
+            if isinstance(text, str) and text.strip():
+                if not font_du_chu(fd, text):
+                    thieu = sorted({c for c in text if not c.isspace() and not font_du_chu(fd, c)})
+                    loi.append({"id": "font_thieu_dau", "lop": l["id"], "t": l["t0"],
+                                "mo_ta": f"font {os.path.basename(fd)} thiếu glyph cho chữ của lớp: {''.join(thieu[:20])}"})
+            elif not font_du_dau(fd):
                 loi.append({"id": "font_thieu_dau", "lop": l["id"], "t": l["t0"], "mo_ta": f"font {os.path.basename(fd)} thiếu dấu tiếng Việt"})
         elif l["kieu"] in ("chu", "the"):
             loi.append({"id": "font_thieu_dau", "lop": l["id"], "t": l["t0"], "mo_ta": "không giải được font"})
     if (pd.get("kieu_dang") or {}).get("font_duong"):
-        fonts.add(pd["kieu_dang"]["font_duong"])
+        if not os.path.isfile(pd["kieu_dang"]["font_duong"]):   # 1.4.2 (L04-2): phụ đề — trước đây không kiểm, rơi Be Vietnam Pro im lặng
+            loi.append({"id": "font_mat", "lop": "phu_de", "t": 0, "mo_ta": f"không thấy tệp font phụ đề {pd['kieu_dang']['font_duong']} (ổ ngoài đã rút / thư mục đã dời)"})
+        else:
+            fonts.add(pd["kieu_dang"]["font_duong"])
 
     # ---- thời gian / cat
     for c in cat:
@@ -663,18 +682,243 @@ def ghi_loi_dung(du_an, loi):
 
 
 # ---------------------------------------------------------------- kiểm kỹ thuật sau dựng
-def kiem_ky_thuat(video, timeout=600):
-    """1 lượt ffmpeg: -vf scale=540:-2,fps=4,blackdetect,freezedetect + -af ebur128 → khung_den/dong_bang/lufs/peak."""
+def _im_toi_da():
+    """giây không tiến thì coi ffmpeg treo — cùng nguồn với chung.chay_ffmpeg (env STUDIO_FFMPEG_IM_TOI_DA → cau_hinh → 300), ≥ 30"""
+    try:
+        v = float(os.environ.get("STUDIO_FFMPEG_IM_TOI_DA") or chung.cau_hinh().get("ffmpeg_im_toi_da_giay") or 300)
+    except (TypeError, ValueError):
+        v = 300.0
+    return max(30.0, v)
+
+
+def _chay_do(cmd, du_an, buoc, dur=None, timeout=None, doc_mau=None, byte_moi_giay=None):
+    """1.2.23 (T3-07, I-25, T3-13): chạy ffmpeg ĐO có tiến độ + canh treo, không giữ cả stderr/stdout trong RAM.
+    - stderr → tệp tạm (đọc lại đủ, không cắt — black/freeze/ebur128 in rải khắp quá trình); trả đuôi ≤ 2 MB đầu + cuối.
+    - doc_mau(bytes) (tuỳ chọn): stdout là dữ liệu mẫu, đọc THEO LUỒNG từng khối và đưa cho hàm (không gom cả tệp vào RAM);
+      không có doc_mau → stdout là `-progress pipe:1` để biết tiến độ; có doc_mau + byte_moi_giay → tiến độ = số byte đã đọc / byte_moi_giay.
+    Dùng chung cho nao/nghe.py (bản đồ nghe, phách).
+    - Không tiến trong _im_toi_da() giây → giết, mã 124 "TREO"; quá `timeout` giây tổng (nếu có) → giết, mã 124 "TIMEOUT".
+    → (mã, stderr, giây_đã_xử_lý | None)"""
+    import tempfile, threading
+    cmd = [str(c) for c in cmd]
+    if doc_mau is None:
+        cmd = cmd[:1] + ["-progress", "pipe:1", "-nostats"] + cmd[1:]
+    tep_loc = []
+    if cmd and "ffmpeg" in os.path.basename(cmd[0]).lower():
+        cmd = chung.lenh_ngan(cmd, tep_tam=tep_loc)        # bộ lọc dài (nhiều SFX) → tệp tạm, tránh trần 32k ký tự dòng lệnh Windows
+    im_toi_da = _im_toi_da()
+    fd, p_err = tempfile.mkstemp(prefix="kiem-err-", suffix=".txt")
+    tien = {"luc": time.time(), "us": -1, "byte": 0}
+    khoa = threading.Lock()
+    try:
+        with os.fdopen(fd, "wb") as f_err:
+            try:
+                p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=f_err, stdin=subprocess.DEVNULL,
+                                     creationflags=(0x08000000 if os.name == "nt" else 0))
+            except OSError as ex:
+                return 127, f"{type(ex).__name__}: {ex}", None
+            loi_doc = []
+
+            def _doc():
+                try:
+                    if doc_mau is not None:
+                        while True:
+                            b = p.stdout.read(1 << 16)
+                            if not b:
+                                break
+                            doc_mau(b)
+                            with khoa:
+                                tien["byte"] += len(b); tien["luc"] = time.time()
+                                if byte_moi_giay:
+                                    tien["us"] = int(tien["byte"] / float(byte_moi_giay) * 1e6)
+                    else:
+                        for d in p.stdout:
+                            k, _, v = d.decode("utf-8", "replace").strip().partition("=")
+                            if k in ("out_time_us", "out_time_ms"):
+                                try:
+                                    us = int(v)
+                                except ValueError:
+                                    continue
+                                with khoa:
+                                    if us > tien["us"]:
+                                        tien["us"], tien["luc"] = us, time.time()
+                except Exception as ex:                    # lỗi trong doc_mau → dừng ffmpeg, báo lên (không nuốt)
+                    loi_doc.append(ex)
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+            th = threading.Thread(target=_doc, daemon=True); th.start()
+            t0, luc_log, pct_log, dung = time.time(), time.time(), -1.0, None
+            while True:
+                try:
+                    p.wait(timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                with khoa:
+                    im = time.time() - tien["luc"]; us = tien["us"]
+                if du_an and dur and us >= 0:
+                    pct = us / 1e6 / dur * 100.0
+                    if pct - pct_log >= 10 or time.time() - luc_log >= 60:
+                        chung.log(du_an, f"{buoc}: {min(100.0, pct):.0f}% ({us / 1e6:.0f}/{dur:.0f}s) · {time.time() - t0:.0f}s")
+                        pct_log, luc_log = pct, time.time()
+                if im > im_toi_da:
+                    dung = f"TREO {int(im)} s không tiến"
+                elif timeout and time.time() - t0 > timeout:
+                    dung = f"TIMEOUT {int(timeout)} s"
+                if dung:
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+                    p.wait()
+                    break
+            th.join(timeout=10)
+            try:
+                p.stdout.close()
+            except Exception:
+                pass
+        with open(p_err, "rb") as f:
+            b = f.read()
+        if len(b) > 4 << 20:                               # stderr khổng lồ (ebur128 in từng khung) — giữ đầu + cuối (tổng kết nằm cuối)
+            b = b[:2 << 20] + b"\n...\n" + b[-(2 << 20):]
+        err = b.decode("utf-8", "replace")
+    finally:
+        try:
+            os.remove(p_err)
+        except OSError:
+            pass
+        chung.xoa_tep_loc(tep_loc)
+    da = (tien["us"] / 1e6) if tien["us"] >= 0 else None
+    if loi_doc:
+        raise loi_doc[0]
+    if dung:
+        if du_an:
+            chung.log(du_an, f"⚠ {buoc}: {dung} → đã dừng ffmpeg")
+        return 124, dung + "\n" + err[-1500:], da
+    return p.returncode, err, da
+
+
+def _tach_tai(w, nua, ti_le, san):
+    """mối nối có GIÁN ĐOẠN sóng thật? w = mẫu quanh mối (mối ở chỉ số nua). Hai phép đo, so với CHÍNH tín hiệu hai bên trong ±nua
+    (nhiễu phòng, âm xát có |Δ| lớn đều khắp cửa sổ nên không bị coi là tách):
+      1) bước nhảy mẫu: max|Δ| ±1 ms quanh mối / phân vị 99 của |Δ| phần còn lại (gãy pha, cắt giữa sóng → tiếng 'tách' cao);
+      2) bậc trung bình: |TB 1 ms sau − TB 1 ms trước| mối / lớn nhất của các cặp khối 1 ms kề nhau khác (lệch DC / bậc tần thấp → 'bụp').
+    Tách khi một phép ≥ ti_le và độ lớn ≥ san (biên độ tuyệt đối). → (tách?, tỉ lệ dB của phép lớn hơn)"""
+    import numpy as np
+    w = np.asarray(w, dtype=np.float64)
+    d = np.abs(np.diff(w))
+    a, b = max(0, nua - 49), min(len(d), nua + 48)
+    giua = float(d[a:b].max()) if b > a else 0.0
+    ngoai = np.concatenate([d[:a], d[b:]])
+    r1 = giua / (float(np.percentile(ngoai, 99)) + 1e-9) if len(ngoai) else 0.0
+    k = 48
+    so_k = nua // k
+    r2, buoc_tb = 0.0, 0.0
+    if so_k >= 3:
+        tb = w[nua - so_k * k: nua + so_k * k].reshape(2 * so_k, k).mean(axis=1)
+        dd = np.abs(np.diff(tb))                           # dd[so_k - 1] = cặp khối kề nhau ngay tại mối
+        buoc_tb = float(dd[so_k - 1])
+        khac = np.delete(dd, so_k - 1)
+        r2 = buoc_tb / (float(khac.max()) + 1e-9) if len(khac) else 0.0
+    tach = (r1 >= ti_le and giua >= san) or (r2 >= ti_le and buoc_tb >= san)
+    return bool(tach), round(20 * math.log10(max(r1, r2, 1e-9)), 1)
+
+
+def kiem_moi_noi(video, du_an, timeout=300):
+    """1.2.22: đo MỐI CẮT giọng trên tiếng thành phẩm + mép còn tiếng nói ở nguồn (doc/mep). Chỉ ĐO và báo, không sửa.
+    1.2.23 (I-24): 'tách' = gián đoạn tại mối so với chính tín hiệu ±20 ms hai bên (_tach_tai: bước nhảy mẫu hoặc bậc trung bình 1 ms
+    ≥ ti_le lần, mặc định 3× ≈ +9,5 dB, và ≥ sàn −60 dBFS) — ngưỡng vật lý, đè được ở cau_hinh luat.moi_noi_tach{ti_le, san_db}.
+    Trước đây so max|Δ| với RMS nên nhiễu phòng/âm xát luôn bị báo.
+    1.2.23 (I-25): đọc tiếng THEO LUỒNG, chỉ giữ ±20 ms quanh từng mối (trước: cả tiếng f32 48 kHz trong RAM, 60 phút ≈ 690 MB).
+    → {so_moi, tach:[giây], mep_con_tieng:[giây], do_db:[dB mỗi mối tách]}"""
+    import numpy as np
+    kh = chung.doc_json(os.path.join(du_an, "ke-hoach.json")) or {}
+    cat = kh.get("cat") or []
+    if len(cat) < 2:
+        return {"so_moi": 0, "tach": [], "mep_con_tieng": []}
+    sr, nua = 48000, 960
+    ti_le = float(_nguong("moi_noi_tach", "ti_le", 3.0))
+    san = 10 ** (float(_nguong("moi_noi_tach", "san_db", -60.0)) / 20)
+    moc, tp, n = [], 0.0, 0                                # (mẫu tại mối, giây thành phẩm)
+    for s in cat[:-1]:
+        n += int(round(float(s["b"]) * sr)) - int(round(float(s["a"]) * sr)); tp += float(s["b"]) - float(s["a"])
+        if n >= 1000:
+            moc.append((n, round(tp, 2)))
+    cua = {}                                               # n → mảng float32 2·nua quanh mối
+    trang = {"vi_tri": 0, "du": b"", "j": 0, "giu": np.zeros(0, np.float32)}
+
+    def _nhan(b):                                          # nhận từng khối f32le; chỉ giữ 2·nua mẫu cuối + cửa sổ quanh mối
+        b = trang["du"] + b
+        k = len(b) // 4 * 4
+        trang["du"] = b[k:]
+        x = np.frombuffer(b[:k], dtype="<f4")
+        giu = trang["giu"]
+        buf = np.concatenate([giu, x]) if len(giu) else x
+        dau = trang["vi_tri"] - len(giu)
+        het = trang["vi_tri"] + len(x)
+        j = trang["j"]
+        while j < len(moc) and moc[j][0] + nua <= het:
+            m = moc[j][0]
+            cua[m] = buf[m - nua - dau: m + nua - dau].copy()
+            j += 1
+        trang["j"] = j
+        trang["giu"] = buf[-2 * nua:].copy()
+        trang["vi_tri"] = het
+    ma, err, _ = _chay_do([chung.duong("ffmpeg"), "-v", "error", "-nostdin", "-i", video, "-map", "0:a:0", "-ac", "1", "-ar", str(sr),
+                           "-f", "f32le", "-"], du_an, "đo mối cắt", timeout=timeout, doc_mau=_nhan)
+    if ma != 0:
+        raise RuntimeError(f"ffmpeg đọc tiếng thành phẩm dừng (mã {ma - (1 << 32) if ma >= (1 << 31) else ma}): {err.strip()[-300:]}")
+    tach, do_db = [], []
+    for m, giay in moc:
+        w = cua.get(m)
+        if w is None or len(w) != 2 * nua:
+            continue
+        co, db = _tach_tai(w, nua, ti_le, san)
+        if co:
+            tach.append(giay); do_db.append(db)
+    con = []
+    try:
+        from doc import mep as _mep
+        ng_ = chung.doc_json(os.path.join(du_an, "doc", "nguon.json")) or {}
+        am16 = (ng_.get("chinh") or {}).get("am16") or ng_.get("am16")
+        if am16 and os.path.isfile(am16):
+            tp_, moc2 = 0.0, {}
+            for k, g in enumerate(cat):
+                moc2[(k, "a")] = tp_; tp_ += float(g["b"]) - float(g["a"]); moc2[(k, "b")] = tp_
+            con = [round(moc2[(m["doan"], m["mep"])], 2) for m in _mep.soi_mep(cat, _mep.Do(am16)) if m["cut"]]
+    except Exception as ex:                                # không im lặng: ghi nhật ký vì sao không soi được mép
+        chung.log(du_an, f"đo mối cắt: không soi được mép còn tiếng ({type(ex).__name__}: {str(ex)[:160]})")
+    return {"so_moi": len(cat) - 1, "tach": tach, "mep_con_tieng": con, "do_db": do_db}
+
+
+def kiem_ky_thuat(video, timeout=600, du_an=None):
+    """1 lượt ffmpeg: -vf scale=540:-2,fps=4,blackdetect,freezedetect + -af ebur128 → khung_den/dong_bang/lufs/peak.
+    1.2.23 (T3-07): chạy có tiến độ + canh 'không tiến' (_chay_do) và hạn tổng `timeout` (người gọi đặt theo thời lượng). ffmpeg lỗi /
+    hết hạn / treo → kq["xong"] = False + loi `kiem_ky_thuat_khong_xong` (đo dừng ở X/Y s + đuôi stderr) + kq["chua_du"]; KHÔNG còn coi là
+    đạt (trước: stderr có chữ nên không cảnh báo gì → phiếu kiểm sạch)."""
     ff = chung.duong("ffmpeg")
     ng_den = float(_nguong("khung_den", "giay", 0.5))
     ng_db = float(_nguong("dong_bang", "giay", 3))
-    info = chung.ffprobe(video) or {}
-    cmd = [ff, "-hide_banner", "-nostats", "-i", video, "-vf", f"scale=540:-2,fps=4,blackdetect=d={ng_den}:pic_th=0.98,freezedetect=n=-60dB:d={ng_db}"]
+    info = chung.ffprobe(video)
+    ly_ffprobe = None
+    if not info:                                           # T2-13 (đợt 2): nói rõ vì sao không đọc được (hết giờ / tệp chỉ trên mây / hỏng)
+        try:
+            ly_ffprobe = chung.ly_do_ffprobe(video)
+        except Exception:
+            ly_ffprobe = None
+        ly_ffprobe = ly_ffprobe or "ffprobe không đọc được tệp"
+        if du_an:
+            chung.log(du_an, f"kiểm kỹ thuật: không đọc được thông tin thành phẩm — {ly_ffprobe}")
+    info = info or {}
+    dur = float(info.get("dur") or 0) or None
+    cmd = [ff, "-hide_banner", "-nostdin", "-i", video, "-vf", f"scale=540:-2,fps=4,blackdetect=d={ng_den}:pic_th=0.98,freezedetect=n=-60dB:d={ng_db}"]
     if info.get("co_am", True):
-        cmd += ["-af", "ebur128=peak=true"]
-    cmd += ["-f", "null", "-"]
-    ma, out, err = chung.sh(cmd, timeout=timeout)
-    kq = {"khung_den": [], "dong_bang": [], "lufs": None, "peak": None, "lra": None, "loi": [], "canh_bao": [], "ma": ma}
+        cmd += ["-af", "ebur128=peak=true:framelog=verbose"]     # framelog=verbose: không in từng khung 100 ms (chỉ tổng kết) → stderr nhỏ
+    cmd += ["-f", "null", os.devnull]                      # null muxer không mở tệp; không dùng "-" để stdout làm ống tiến độ
+    ma, err, da = _chay_do(cmd, du_an, "kiểm kỹ thuật", dur=dur, timeout=timeout)
+    kq = {"khung_den": [], "dong_bang": [], "lufs": None, "peak": None, "lra": None, "loi": [], "canh_bao": [], "ma": ma, "xong": ma == 0}
     for m in re.finditer(r"black_start:([0-9.]+)\s+black_end:([0-9.]+)", err):
         kq["khung_den"].append([round(float(m.group(1)), 2), round(float(m.group(2)), 2)])
     fs = re.findall(r"freeze_start:\s*([0-9.]+)", err)
@@ -682,7 +926,7 @@ def kiem_ky_thuat(video, timeout=600):
     for i, a in enumerate(fs):
         b = float(fe[i]) if i < len(fe) else float(info.get("dur") or a)
         kq["dong_bang"].append([round(float(a), 2), round(b, 2)])
-    tk = err[err.rfind("Summary:"):] if "Summary:" in err else err      # chỉ đọc phần tổng kết (dòng đầu I: -70 lúc chưa có tiếng)
+    tk = err[err.rfind("Summary:"):] if "Summary:" in err else ""      # chỉ đọc phần tổng kết (không có tổng kết = chưa đo xong)
     m = re.search(r"I:\s*(-?[0-9.]+)\s*LUFS", tk)
     if m:
         kq["lufs"] = float(m.group(1))
@@ -696,24 +940,80 @@ def kiem_ky_thuat(video, timeout=600):
         kq["loi"].append({"id": "khung_den", "lop": "video", "t": a, "mo_ta": f"đoạn đen {a}–{b}s"})
     for a, b in kq["dong_bang"]:
         kq["canh_bao"].append({"id": "dong_bang", "lop": "video", "t": a, "mo_ta": f"hình đứng yên {a}–{b}s (ảnh chèn cố ý thì bỏ qua)"})
-    if kq["peak"] is not None and kq["peak"] > float(_nguong("am_qua_to", "dbtp", -1.0)):
-        kq["loi"].append({"id": "am_qua_to", "lop": "am", "t": 0, "mo_ta": f"true peak {kq['peak']} dBTP > −1"})
+    # 1.4.2 (L05-5): trần lúc giao theo HỢP ĐỒNG ÂM của chính video (giong_lufs / dinh_dbtp kênh/AI chọn) — trước: ngưỡng cứng −12 LUFS /
+    # −1 dBTP chặn giao cả khi kênh chủ ý chọn mức to (−10 / −0,5) mà hợp đồng cho phép
+    tran_tp, tran_lufs = float(_nguong("am_qua_to", "dbtp", -1.0)), float(_nguong("am_qua_to", "lufs_toi_da", -12))
+    if du_an:
+        try:
+            kh_ = chung.doc_json(os.path.join(du_an, "ke-hoach.json"), {}) or {}
+            am_ = kh_.get("am") if isinstance(kh_.get("am"), dict) else {}
+            qd_ = ((kh_.get("quyet_dinh") or {}).get("am") or {}) if isinstance(kh_.get("quyet_dinh"), dict) else {}
+            gl = am_.get("giong_lufs", qd_.get("giong_lufs"))
+            dt = am_.get("dinh_dbtp", qd_.get("dinh_dbtp"))
+            if isinstance(gl, (int, float)):
+                tran_lufs = max(tran_lufs, float(gl) + 2.5)
+            if isinstance(dt, (int, float)):
+                tran_tp = max(tran_tp, float(dt) + 0.3)
+        except Exception:
+            pass
+    if kq["peak"] is not None and kq["peak"] > tran_tp:
+        kq["loi"].append({"id": "am_qua_to", "lop": "am", "t": 0, "mo_ta": f"true peak {kq['peak']} dBTP > {tran_tp:g}"})
     if kq["lufs"] is not None:
-        if kq["lufs"] > float(_nguong("am_qua_to", "lufs_toi_da", -12)):
+        if kq["lufs"] > tran_lufs:
             kq["loi"].append({"id": "am_qua_to", "lop": "am", "t": 0, "mo_ta": f"{kq['lufs']} LUFS quá to"})
         elif kq["lufs"] < float(_nguong("am_qua_nho", "lufs_toi_thieu", -22)):
             kq["canh_bao"].append({"id": "am_qua_nho", "lop": "am", "t": 0, "mo_ta": f"{kq['lufs']} LUFS hơi nhỏ"})
-    if ma != 0 and not err.strip():
-        kq["canh_bao"].append({"id": "kiem_ky_thuat", "lop": "video", "mo_ta": "ffmpeg không chạy được"})
+    if ma == 0 and info.get("co_am", True) and kq["lufs"] is None:
+        kq["xong"] = False                                 # ffmpeg xong mà không có tổng kết ebur128 → chưa đo được âm lượng
+        ma_ta = "ffmpeg xong nhưng không có tổng kết âm lượng (ebur128)"
+    else:
+        ma_ta = None
+    if not kq["xong"]:
+        dong_cuoi = [x for x in (err or "").strip().splitlines() if x.strip()][-3:]
+        toi = f"{da:.0f}/{dur:.0f} s" if (da is not None and dur) else (f"0/{dur:.0f} s" if dur else "giây 0")
+        ma_s = ma - (1 << 32) if isinstance(ma, int) and ma >= (1 << 31) else ma          # Windows trả mã âm dạng không dấu
+        mo_ta = ma_ta or f"đo kỹ thuật dừng ở {toi} (mã {ma_s}): " + " | ".join(dong_cuoi)[-400:]
+        if ly_ffprobe:
+            mo_ta += " · thông tin tệp: " + ly_ffprobe[:300]
+        kq["chua_du"] = "kiểm kỹ thuật CHƯA XONG — " + mo_ta + " — khung đen / đứng hình / LUFS / đỉnh có thể thiếu, chạy lại `giao`"
+        kq["loi"].append({"id": "kiem_ky_thuat_khong_xong", "lop": "video", "t": 0, "mo_ta": mo_ta})
+        if du_an:
+            chung.log(du_an, "⚠ " + kq["chua_du"])
+    elif ly_ffprobe:                                       # đo xong nhưng ffprobe không đọc được → độ dài/đứng hình cuối có thể thiếu
+        kq["canh_bao"].append({"id": "khong_doc_thong_tin", "lop": "video", "t": 0,
+                               "mo_ta": "không đọc được thông tin thành phẩm (" + ly_ffprobe[:300] + ") — đoạn đứng hình tới cuối video có thể thiếu"})
+    if du_an and info.get("co_am", True):
+        try:
+            mn = kiem_moi_noi(video, du_an, timeout=max(300.0, float(timeout or 0)))
+            kq["moi_noi"] = mn
+            if mn["tach"]:
+                kq["canh_bao"].append({"id": "moi_noi_tach", "lop": "am", "t": mn["tach"][0],
+                                       "mo_ta": f"{len(mn['tach'])}/{mn['so_moi']} mối cắt có gián đoạn sóng (nghe 'tách') ở giây " + ", ".join(map(str, mn["tach"][:10]))
+                                                + " (bước nhảy so với ±20 ms hai bên: " + ", ".join(f"+{d:.0f} dB" for d in mn.get("do_db", [])[:10]) + ")"})
+            if mn["mep_con_tieng"]:
+                kq["canh_bao"].append({"id": "mep_con_tieng", "lop": "am", "t": mn["mep_con_tieng"][0],
+                                       "mo_ta": f"{len(mn['mep_con_tieng'])} mép cắt nằm giữa lời nói liền ở giây " + ", ".join(map(str, mn["mep_con_tieng"][:10]))
+                                                + " — nghe lại, chữ có thể cụt"})
+        except Exception as ex:
+            kq["canh_bao"].append({"id": "kiem_ky_thuat", "lop": "am", "mo_ta": f"không đo được mối cắt ({type(ex).__name__}: {str(ex)[:200]})"})
     return kq
 
 
 def ghi_ky_thuat(du_an, kt):
+    """ghi kết quả kiểm kỹ thuật vào kiem.json. 1.2.23 (T3-07): lần đo CHƯA XONG (kt["xong"] False) → giữ lỗi/cảnh báo kỹ thuật cũ
+    (không xoá khung_den/am_qua_to của lần trước) và thêm lỗi kiem_ky_thuat_khong_xong."""
     p = os.path.join(du_an, "kiem.json")
     d = chung.doc_json(p) or {"loi": [], "may_sua": [], "canh_bao": []}
-    d["ky_thuat"] = {k: kt.get(k) for k in ("khung_den", "dong_bang", "lufs", "peak", "lra")}
-    d["loi"] = [l for l in d.get("loi") or [] if l.get("id") not in ("khung_den", "am_qua_to")] + kt.get("loi", [])
-    d["canh_bao"] = [l for l in d.get("canh_bao") or [] if l.get("id") not in ("dong_bang", "am_qua_nho", "kiem_ky_thuat")] + kt.get("canh_bao", [])
+    xong = kt.get("xong", True) is not False
+    if xong:
+        d["ky_thuat"] = {k: kt.get(k) for k in ("khung_den", "dong_bang", "lufs", "peak", "lra", "moi_noi")}
+        d["loi"] = [l for l in d.get("loi") or [] if l.get("id") not in ("khung_den", "am_qua_to", "kiem_ky_thuat_khong_xong")] + kt.get("loi", [])
+        d["canh_bao"] = [l for l in d.get("canh_bao") or [] if l.get("id") not in ("dong_bang", "am_qua_nho", "kiem_ky_thuat", "moi_noi_tach", "mep_con_tieng")] + kt.get("canh_bao", [])
+    else:
+        cu = {(l.get("id"), l.get("t"), l.get("mo_ta")) for l in d.get("loi") or []}
+        d["loi"] = [l for l in d.get("loi") or [] if l.get("id") != "kiem_ky_thuat_khong_xong"] + \
+                   [l for l in kt.get("loi", []) if l.get("id") == "kiem_ky_thuat_khong_xong" or (l.get("id"), l.get("t"), l.get("mo_ta")) not in cu]
+        d["canh_bao"] = (d.get("canh_bao") or []) + [l for l in kt.get("canh_bao", []) if l not in (d.get("canh_bao") or [])]
     chung.ghi_json(p, d)
     return d
 

@@ -95,6 +95,56 @@ def _tao_am(du_an, src, cache, ten, ar, ac):
     return dst
 
 
+def do_nhay(src, info, du_an=None, giay=8.0):
+    """1.4.2 (video nháy dù cảnh đứng yên — đo 30/11: nguồn 0122/0123/0126/0127/0129 có đỉnh 19,6–19,8 Hz, hạ 60→30 fps dồn thành nháy
+    10,3 Hz ở thành phẩm): độ sáng trung bình từng khung trong ≤ `giay` giây đầu (ảnh thu 64 px, đúng fps gốc) → phổ → đỉnh 6–30 Hz
+    nổi hẳn so với nền phổ. CHỈ ĐO, không quyết: → {"dinh_hz", "do_manh", "fps_nguon"} khi có đỉnh rõ; None khi không có / không đo được.
+    Đèn 50 Hz chớp 100 lần/s → ở nguồn 59,94 fps hiện thành ~20 Hz."""
+    try:
+        import numpy as np, subprocess, re as _re
+        fps = float(info.get("fps") or 0)
+        if fps < 20:
+            return None
+        r = subprocess.run([chung.duong("ffmpeg"), "-nostdin", "-v", "error", "-t", f"{giay:g}", "-i", src, "-an",
+                            "-vf", "scale=64:-2,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                           creationflags=0x08000000 if os.name == "nt" else 0)
+        y = np.array([float(x) for x in _re.findall(r"YAVG=([0-9.]+)", r.stdout or "")])
+        if len(y) < fps * 2:
+            return None
+        y = y - np.convolve(y, np.ones(9) / 9, mode="same")          # bỏ trôi sáng chậm (người cử động, mây) — giữ dao động nhanh
+        y = y[4:-4] * np.hanning(len(y) - 8)
+        ph = np.abs(np.fft.rfft(y))
+        tan = np.fft.rfftfreq(len(y), 1.0 / fps)
+        # đèn lưới 50/60 Hz chớp 100/120 lần/s → ở nguồn fps F hiện đúng tần số «gập» |100 − k·F| / |120 − k·F| — chỉ tìm đỉnh quanh đó
+        # (đỉnh ở chỗ khác là cử động của người, không phải đèn)
+        du_doan = sorted({round(abs(L_ - round(L_ / fps) * fps), 2) for L_ in (100.0, 120.0)})
+        du_doan = [f_ for f_ in du_doan if 3.0 <= f_ <= fps / 2 - 0.5]
+        nen_vung = (tan >= 3) & (tan <= fps / 2 - 0.5)
+        if not du_doan or not nen_vung.any():
+            return None
+        nen_ = float(np.median(ph[nen_vung])) or 1e-9
+        tot = None
+        for f_ in du_doan:
+            vung = (tan >= f_ - 1.5) & (tan <= f_ + 1.5)
+            if vung.any():
+                i_ = int(np.argmax(np.where(vung, ph, 0)))
+                if tot is None or ph[i_] > ph[tot]:
+                    tot = i_
+        if tot is None:
+            return None
+        i = tot
+        manh = float(ph[i] / nen_)
+        if manh < 6:
+            return None
+        kq = {"dinh_hz": round(float(tan[i]), 2), "do_manh": round(manh, 1), "fps_nguon": round(fps, 3)}
+        if du_an:
+            chung.log(du_an, f"proxy: nguồn chính có nháy đèn ~{kq['dinh_hz']} Hz (mạnh ×{kq['do_manh']} so với nền phổ)")
+        return kq
+    except Exception:
+        return None
+
+
 def tao(du_an, nguon):
     """nguon: [{"duong", "vai":"chinh|phu"}] → {"proxy","am16","am48","fps","danh_sach":[...]}; ghi doc/nguon.json.
     Nguồn chính đầu tiên quyết định proxy/am16/am48 trả về; chỉ nguồn chính có proxy (phụ = B-roll đọc thẳng gốc)."""
@@ -114,9 +164,13 @@ def tao(du_an, nguon):
     for i, n in enumerate(nguon):
         src = chung.NFC(n["duong"])
         vai = n.get("vai", "chinh" if i == 0 else "phu")
+        co_san, ly_may = chung.tep_tren_may(src) if hasattr(chung, "tep_tren_may") else (True, "")
+        if not co_san:                                       # T2-13: tệp chỉ trên mây (OneDrive/iCloud) — báo sớm, ffprobe vẫn thử trong hạn
+            chung.log(du_an, f"proxy: nguồn {i} `{os.path.basename(src)}` — {ly_may}")
         info = chung.ffprobe(src)
         if not info:
-            raise RuntimeError(f"không đọc được nguồn: {src}")
+            ly = (chung.ly_do_ffprobe(src) if hasattr(chung, "ly_do_ffprobe") else None) or "ffprobe không đọc được"
+            raise RuntimeError(f"không đọc được nguồn `{os.path.basename(src)}` ({src}): {ly}")
         chung.log(du_an, f"proxy: nguồn {i} ({vai}) {info['w']}x{info['h']} {info['fps']:.2f}fps {info['dur']:.1f}s {info['codec']} "
                          f"{info.get('pix_fmt')} {info.get('bit_depth')}-bit xoay={info['xoay']}" + (" HDR→SDR" if info.get("hdr") else ""))
         muc = {"src": i, "duong": src, "vai": vai, "ffprobe": info, "proxy": None, "am16": None, "am48": None,
@@ -125,6 +179,8 @@ def tao(du_an, nguon):
         muc["proxy"] = _tao_proxy(du_an, src, info, vai, cache, cao, fps_max) if vai == "chinh" else None
         pinfo = (chung.ffprobe(muc["proxy"]) or {}) if muc["proxy"] else {}
         muc["proxy_w"], muc["proxy_h"], muc["proxy_fps"] = pinfo.get("w"), pinfo.get("h"), pinfo.get("fps")
+        if vai == "chinh":
+            muc["nhay_den"] = do_nhay(src, info, du_an)   # 1.4.2: máy ĐO nháy đèn (50/60 Hz) ở nguồn — AI đọc rồi tự quyết khử hay không
         if vai == "chinh" and info["co_am"]:
             muc["am16"] = _tao_am(du_an, src, cache, "am", 16000, 1)
             muc["am48"] = _tao_am(du_an, src, cache, "am48", 48000, 2)

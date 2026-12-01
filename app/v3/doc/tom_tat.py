@@ -101,15 +101,17 @@ def _dau_hieu_cau(loi, f_tp, gioi_han=1300):
         a, b = f_tp(c["a"]), f_tp(c["b"])
         dong.append(f"- [{a:.1f}–{b:.1f}] {' · '.join(tags)} — “{t[:70]}{'…' if len(t) > 70 else ''}”")
         if sum(len(x) + 1 for x in dong) > gioi_han:
-            dong.append(f"… (còn {len(cau) - i - 1} câu; đủ trong doc/loi.json)")
+            dong.append(f"… (còn {len(cau) - i - 1} câu; đủ ở cuối doc/loi-cum.md)")
             break
     return dong if n_tag else []
 
 
-def _tu_khoa(tu, n=8):
+def _tu_khoa(tu, n=8, stop=None):
+    """stop: bộ chữ dừng (1.2.23 F-15: STOP tiếng Việt CHỈ khi lời là tiếng Việt; ngôn ngữ khác → không lọc chữ dừng)"""
+    stop = STOP if stop is None else stop
     dem = Counter()
     ws = [chung.NFC(re.sub(r"[\W_]+", "", t["w"]).lower()) for t in tu]
-    ws = [w for w in ws if w and w not in STOP and len(w) > 1 and not w.isdigit()]
+    ws = [w for w in ws if w and w not in stop and len(w) > 1 and not w.isdigit()]
     for w in ws:
         dem[w] += 1
     cum = Counter()
@@ -153,6 +155,7 @@ def _ho_so(ten):
         return None
     gon = {k: hs[k] for k in ("ten", "mau_khoa", "font_khoa", "luat_gu", "gu", "ghi_chu") if k in hs}
     gy = chung.doc_json(os.path.join(tm, "gop-y.json"), []) or hs.get("gop_y") or []
+    gy = [g for g in gy if not (isinstance(g, dict) and g.get("cho_quyet_dinh"))] if isinstance(gy, list) else []   # E-05: in riêng ở mục quyết định kênh
     if gy:
         gon["gop_y_gan_nhat"] = gy[-5:]
     ss = chung.doc_json(os.path.join(tm, "style-spec.json"))
@@ -187,7 +190,8 @@ def _ban_sac_doc_duoc(ss):
         D.append("- Chữ: " + (co or "") + (f" · nhóm font {', '.join(ts['nhom_font'])}" if ts.get("nhom_font") else "") + (f" · {ts['so_font_khac_nhau']} font" if ts.get("so_font_khac_nhau") else ""))
     mv = ss.get("motion_vocab") or {}
     if mv:
-        vao = ", ".join(f"{x.get('kieu')} {x.get('dai', '')}s" for x in (mv.get("vao") or [])[:3])
+        vao = ", ".join(f"{x.get('kieu')} {x.get('dai', '')}s" + (f" {x.get('ease')}" if x.get("ease") else "") + (f" hướng {x.get('huong')}" if x.get("huong") else "")
+                        + (f" ({x.get('tan_suat')})" if x.get("tan_suat") is not None else "") for x in (mv.get("vao") or [])[:4])
         D.append(f"- Chữ hiện: vào {vao or '?'} · tách {mv.get('tach', '?')} · nhịp động {mv.get('nhip_dong', '?')}")
     la = (ss.get("layout") or {}).get("anchors") or []
     if la:
@@ -195,12 +199,21 @@ def _ban_sac_doc_duoc(ss):
     rr = ss.get("rhythm_rules") or {}
     if rr:
         D.append("- Phụ đề/nhịp: " + ", ".join(f"{k} {v}" for k, v in rr.items()))
+    cv = ss.get("camera_vocab") or {}                     # 1.2.22: trước đây học được mà không in ra → AI dựng không thấy
+    if cv:
+        D.append("- Camera: " + ", ".join(f"{k} {v}" for k, v in cv.items() if not isinstance(v, (dict, list)))
+                 + "".join(f" · {k}: " + json.dumps(v, ensure_ascii=False)[:240] for k, v in cv.items() if isinstance(v, (dict, list))))
+    sv = ss.get("sfx_vocab") or {}
+    if sv:
+        D.append("- Tiếng động: " + ", ".join(f"{k} {v}" for k, v in sv.items() if not isinstance(v, (dict, list)))
+                 + "".join(f" · {k}: " + json.dumps(v, ensure_ascii=False)[:240] for k, v in sv.items() if isinstance(v, (dict, list))))
     am = ss.get("am_nhac") or {}
     if am:
         D.append(f"- Nhạc: {'có' if am.get('co') else 'không'} · mức {am.get('muc', '?')}" + (f" · {am.get('nghia')}" if am.get("nghia") else ""))
     ct = ss.get("cat") or {}
     if ct:
-        D.append(f"- Cắt: nhịp {ct.get('nhip', 'vua')}")
+        D.append(f"- Cắt: nhịp {ct.get('nhip') or 'chưa đặt'}"       # 1.2.23 (F-21): không neo "vua" khi kênh chưa từng quyết nhịp
+                 + "".join(f" · {k} {v}" for k, v in ct.items() if k != "nhip" and not isinstance(v, (dict, list))))
     dh = ss.get("do_hoa") or {}
     gv = ss.get("graphics_vocab") or {}
     if dh or gv:
@@ -266,8 +279,19 @@ def _ngu_phap_gon(bai, p_bai, so=NGU_PHAP_SO_CONG_THUC, dai=NGU_PHAP_DAI_DONG):
         elif x.startswith("ĐẶT SO VỚI MẶT"):
             dong.append(_cat_ngan(x, dai))
     tong = sum(1 for x in npd if str(x).startswith("- "))
+    p_md = None
+    if p_bai:                                              # 1.2.22: ngữ pháp ĐẦY ĐỦ ra tệp đọc được — tóm tắt chỉ là mục lục, không cắt mất luật
+        p_md = os.path.splitext(p_bai)[0] + ".ngu-phap.md"
+        try:
+            noi = "\n".join(map(str, npd))
+            if not os.path.isfile(p_md) or open(p_md, encoding="utf-8").read() != noi:
+                open(p_md, "w", encoding="utf-8").write(noi)
+        except Exception:
+            p_md = None
     if tong > n_ct:
-        dong.append(f"    (+{tong - n_ct} công thức khác, đủ trong {os.path.basename(p_bai) if p_bai else 'bài học'})")
+        dong.append(f"    (+{tong - n_ct} công thức khác)")
+    if p_md:
+        dong.append(f"    ĐỌC HẾT ngữ pháp ({tong} công thức, mọi tham số): {p_md}")
     if p_bai and os.path.isfile(p_bai):
         try:
             mt = os.path.getmtime(p_bai)
@@ -280,8 +304,56 @@ def _ngu_phap_gon(bai, p_bai, so=NGU_PHAP_SO_CONG_THUC, dai=NGU_PHAP_DAI_DONG):
     return dong
 
 
+def _gop_y_cho(ho_so_id):
+    """1.2.23 (E-05): góp ý người dùng gửi khi kênh CHƯA có quyết định (hoc/gop_y.ghi_gop_y_cho → <hồ sơ>/gop-y.json, cho_quyet_dinh) mà
+    quyết định kênh chưa được viết SAU đó (quyet-dinh.json không có / cũ hơn góp ý) → [câu]. Đã có quyết định viết sau → coi như đã tính."""
+    if not ho_so_id:
+        return []
+    tm = os.path.join(chung.duong("ho_so"), ho_so_id)
+    gy = chung.doc_json(os.path.join(tm, "gop-y.json"), [])
+    if not isinstance(gy, list):
+        return []
+    try:
+        moc = os.path.getmtime(os.path.join(tm, "quyet-dinh.json"))
+    except OSError:
+        moc = None
+    ra = []
+    for g in gy:
+        if isinstance(g, dict) and g.get("cho_quyet_dinh") and g.get("cau"):
+            try:
+                ts = float(g.get("ts") or 0)
+            except (TypeError, ValueError):
+                ts = 0.0
+            if moc is None or ts > moc:
+                ra.append(str(g["cau"]))
+    return ra[-10:]
+
+
+def _font_da_giao(ho_so_id, qd):
+    """1.4.2 (L04-4 — khách Sơn «giống phong cách cũ nhưng sai font»): font THẬT các video đã giao gần nhất (<hồ sơ>/font-da-giao.json,
+    cau_noi.giao ghi) so với font của quyết định kênh. Lệch → nói cho AI (AI quyết có cập nhật quyết định kênh không; máy không tự đổi)."""
+    try:
+        ls = chung.doc_json(os.path.join(chung.duong("ho_so"), ho_so_id or "", "font-da-giao.json"), []) or []
+    except Exception:
+        return []
+    if not isinstance(ls, list) or not ls:
+        return []
+    qf = (qd or {}).get("font") or {}
+    D = []
+    for vai in ("phu_de", "tieu_de", "nhan"):
+        ds = [x.get(vai) for x in ls[-10:] if isinstance(x, dict) and x.get(vai)]
+        if not ds:
+            continue
+        hay = max(set(ds), key=ds.count)
+        if os.path.basename(str(hay)).lower() not in str(qf.get(vai) or "").lower() and str(qf.get(vai) or "").lower() not in os.path.basename(str(hay)).lower():
+            D.append(f"- Font THẬT đã giao ({ds.count(hay)}/{len(ds)} video gần nhất) vai `{vai}`: `{os.path.basename(str(hay))}` — khác quyết định kênh "
+                     f"`{qf.get(vai)}`. Bỏ trống font thì máy dùng quyết định kênh; nếu font đã giao mới là gu kênh, hãy cập nhật quyết định kênh.")
+    return D
+
+
 def _quyet_dinh_kenh(du_an, ho_so_id):
-    """QUYẾT ĐỊNH KÊNH: bản rút gọn đủ mọi trường, hoặc dòng KÊNH CHƯA CÓ QUYẾT ĐỊNH + khuôn tối thiểu"""
+    """QUYẾT ĐỊNH KÊNH: bản rút gọn đủ mọi trường, hoặc dòng KÊNH CHƯA CÓ QUYẾT ĐỊNH + khuôn tối thiểu
+    (+ 1.2.23 E-05: góp ý người dùng gửi khi kênh chưa có quyết định — AI tính vào khi viết)"""
     try:
         from ai import hop_dong as H
     except Exception as ex:
@@ -300,6 +372,7 @@ def _quyet_dinh_kenh(du_an, ho_so_id):
         D.append(f"## QUYẾT ĐỊNH KÊNH (nguồn: {nguon}; phiên {qd.get('phien')}) — mặc định cho MỌI trường công thức bỏ trống; trường ghi trong công thức thắng"
                  + (f"; lý do: {_cat_ngan(qd.get('ly_do'), 200)}" if qd.get("ly_do") else ""))
         D += H.quyet_dinh_gon(qd)
+        D += _font_da_giao(ho_so_id, qd)
         D.append("Muốn đổi quyết định kênh (người dùng yêu cầu): Write `" + os.path.join(du_an, "quyet-dinh-kenh.json") + "` bản mới đủ trường (máy kiểm khuôn, lưu lịch sử).")
     elif loi:
         D.append("## QUYẾT ĐỊNH KÊNH SAI KHUÔN — sửa rồi Write lại `" + os.path.join(du_an, "quyet-dinh-kenh.json") + "`:")
@@ -307,8 +380,14 @@ def _quyet_dinh_kenh(du_an, ho_so_id):
         D.append(H.khuon_gon_md())                    # R2: khuôn gọn ≤ ~3k (đầy đủ: từ điển / hop_dong.py khuon)
     else:
         D.append("## KÊNH CHƯA CÓ QUYẾT ĐỊNH — Write `" + os.path.join(du_an, "quyet-dinh-kenh.json") + "` theo khuôn dưới đây TRƯỚC khi viết công thức "
-                 "(máy không có số thẩm mỹ riêng: trường công thức bỏ trống mà không có quyết định → lỗi thieu_truong). Số là lựa chọn của bạn cho kênh này.")
+                 "(máy không có số thẩm mỹ riêng: trường công thức bỏ trống mà không có quyết định → lỗi thieu_truong). Số là lựa chọn của bạn cho kênh này. "
+                 "1.4.2: quyết định kênh sẽ áp cho MỌI video sau — nếu video này là clip THỬ / lạc chủ đề kênh (khách chưa nói đây là phong cách "
+                 "kênh) thì ghi `ly_do` nói rõ «tạm từ video <tên>, chờ khách xác nhận» và để khách đổi được; đừng biến một clip thử thành gu kênh.")
         D.append(H.khuon_gon_md())                    # R2: khuôn gọn ≤ ~3k (đầy đủ: từ điển / hop_dong.py khuon)
+    gy = _gop_y_cho(ho_so_id)
+    if gy:
+        D.append("GÓP Ý KÊNH người dùng đã gửi (khi kênh chưa có quyết định) — tính vào quyết định kênh bạn viết:")
+        D += [f"- «{_cat_ngan(c, 300)}»" for c in gy]
     return D
 
 
@@ -322,9 +401,17 @@ def _may(nguon):
     if isinstance(may, dict) and may.get("mo_ta"):
         D.append(str(may["mo_ta"]) if str(may["mo_ta"]).startswith("Máy") else "Máy: " + str(may["mo_ta"]))
     elif may:
-        D.append("Máy: " + (may if isinstance(may, str) else "; ".join(f"{k} {v}" for k, v in may.items() if k != "mo_ta")))
+        c = may if isinstance(may, str) else "; ".join(f"{k} {v}" for k, v in may.items() if k != "mo_ta")
+        D.append(c if c.startswith("Máy") else "Máy: " + c)            # 1.4.2 (L02-4): proxy.py đã ghi «Máy: …» → không «Máy: Máy:»
     if hdr:
         D.append("Nguồn HDR (HLG/PQ/bt2020) → máy đã chuyển SDR bt709 khi đọc; màu đo trong canh.json là sau chuyển.")
+    for n in (nguon.get("nguon") or []) if isinstance(nguon, dict) else []:       # 1.4.2: số đo nháy đèn (máy chỉ đo, AI quyết)
+        nh = n.get("nhay_den") if isinstance(n, dict) else None
+        if n.get("vai") == "chinh" and isinstance(nh, dict) and nh.get("dinh_hz"):
+            D.append(f"Nguồn chính có NHÁY ĐÈN đo được: đỉnh {nh['dinh_hz']} Hz, mạnh ×{nh.get('do_manh')} so với nền phổ (nguồn "
+                     f"{nh.get('fps_nguon')} fps). Có công cụ `xuat.khu_nhay: true` (trộn 2 khung nguồn vào 1 khung ra khi nguồn ≈ 2× fps ra — "
+                     "giảm nháy, chuyển động mềm hơn một chút). Dùng hay không là quyết định của bạn.")
+            break
     return D
 
 
@@ -359,7 +446,8 @@ def _kho_video(du_an, gioi_han=GIOI_HAN_KHO):
     def muc(x, mo, co_dur=True):
         ck = (" · " + x["chu_ky"]) if x.get("chu_ky") else ""
         dd = f" · dùng {x['da_dung']}" if x.get("da_dung") else ""
-        return f"{x['id']} ({_cat_ngan(x.get('mo_ta'), mo)}{ck}{dd})"
+        ng = f" · nghe: {x['nghe']}" if x.get("nghe") else ""          # 1.2.22: nhãn máy NGHE thật (CLAP)
+        return f"{x['id']} ({_cat_ngan(x.get('mo_ta'), mo)}{ng}{ck}{dd})"
 
     def dung(k_nhac, k_sfx, k_icon, k_nen, mo, mo_sfx):
         D = [f"## KHO CHO VIDEO NÀY — bảng số đo, máy không chọn hộ (đủ: doc/kho-video.json; {g.get('tong')} mục trong bảng)"]
@@ -418,8 +506,146 @@ def _kho_video(du_an, gioi_han=GIOI_HAN_KHO):
     return g, "\n".join(dong) + "\n… (còn mục trong doc/kho-video.json)"
 
 
+TRANG_CUM = 150                 # 1.2.23 (F-19): số cụm lời mỗi trang của doc/loi-cum.md (kỹ thuật: một lần Read thoải mái)
+_MOC_CUM = re.compile(r"^\[(-?[\d.]+)–(-?[\d.]+)\]")
+
+
+def _ghi_loi_cum(d, cum, dau_hieu=None, moi_trang=TRANG_CUM):
+    """1.2.23 (F-19): doc/loi-cum.md = TOÀN BỘ cụm lời (giây thành phẩm) chia trang + mục lục số dòng ở đầu tệp, rồi dấu hiệu trong
+    lời đầy đủ. → (đường tệp, [{"trang","cum_tu","cum_den","giay_tu","giay_den","dong_tu","dong_den"}]) — số dòng 1-based để Read offset."""
+    p = os.path.join(d, "loi-cum.md")
+    os.makedirs(d, exist_ok=True)
+    trang = [cum[i:i + moi_trang] for i in range(0, len(cum), moi_trang)]
+
+    def _moc(c, k):
+        m = _MOC_CUM.match(c)
+        return float(m.group(k)) if m else 0.0
+    dau = [f"# Lời đầy đủ — {len(cum)} cụm, giây THÀNH PHẨM sau cắt đề xuất (máy ghi; đọc từng trang bằng Read offset/limit theo mục lục)",
+           "## Mục lục trang"]
+    n_dau = len(dau) + len(trang) + 1                      # + 1 dòng trống sau mục lục
+    muc, dong = [], n_dau + 1
+    for k, tr in enumerate(trang):
+        muc.append({"trang": k + 1, "cum_tu": k * moi_trang + 1, "cum_den": k * moi_trang + len(tr),
+                    "giay_tu": _moc(tr[0], 1), "giay_den": _moc(tr[-1], 2), "dong_tu": dong, "dong_den": dong + len(tr)})
+        dong += len(tr) + 1                                # tiêu đề trang + các cụm
+    than = dau + [f"- Trang {m['trang']}: cụm {m['cum_tu']}–{m['cum_den']}, giây {m['giay_tu']:.1f}–{m['giay_den']:.1f} → dòng {m['dong_tu']}–{m['dong_den']}"
+                  for m in muc] + [""]
+    for m, tr in zip(muc, trang):
+        than.append(f"## Trang {m['trang']} — giây {m['giay_tu']:.1f}–{m['giay_den']:.1f}")
+        than.extend(tr)
+    if not cum:
+        than.append("(không có lời nói)")
+    if dau_hieu:
+        than.append("")
+        than.extend(dau_hieu)
+    tam = p + ".tmp"
+    with open(tam, "w", encoding="utf-8") as f:
+        f.write("\n".join(than) + "\n")
+    os.replace(tam, p)
+    return p, muc
+
+
+def _ghi_tu_lang(d, tu, am16):
+    """1.2.24 (A2 + B3): doc/tu-va-lang.md = mốc TỪNG TỪ (giây GỐC) xen CHỖ LẶNG THẬT ‖a–b‖ (≤ nền + 6 dB liền ≥ 50 ms) — AI đặt mép `cat`
+    trong ‖…‖ là sạch (máy không phải chặn/dời); một tệp gọn thay cho việc mở loi.json + Grep nhiều lần. → đường tệp | None"""
+    if not tu or not am16 or not os.path.isfile(am16):
+        return None
+    from doc import mep as _mep
+    do = _mep.Do(am16)
+    lang = _mep._cac_lang(do)
+    p = os.path.join(d, "tu-va-lang.md")
+    dong = [f"# Mốc từng từ (giây GỐC, số trước mỗi từ = lúc từ bắt đầu) và CHỖ LẶNG THẬT ‖a–b‖ — {len(tu)} từ, {len(lang)} chỗ lặng",
+            "Mép ra của đoạn `cat` (b) đặt trong ‖…‖ ≥ 30 ms sau a; mép vào (a) ≥ 30 ms trước b. Ngoài ‖…‖ là đang có tiếng.", ""]
+    hang, j = [], 0
+    for w in tu:
+        try:
+            wa = float(w["a"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        while j < len(lang) and lang[j][0] <= wa + 1e-3:
+            hang.append(f"‖{lang[j][0]:.2f}–{lang[j][1]:.2f}‖")
+            j += 1
+        hang.append(f"{wa:.2f} {str(w.get('w', '')).strip()}")
+        if len(hang) >= 14:
+            dong.append(" ".join(hang)); hang = []
+    while j < len(lang):
+        hang.append(f"‖{lang[j][0]:.2f}–{lang[j][1]:.2f}‖"); j += 1
+    if hang:
+        dong.append(" ".join(hang))
+    tam = p + ".tmp"
+    with open(tam, "w", encoding="utf-8") as f:
+        f.write("\n".join(dong) + "\n")
+    os.replace(tam, p)
+    return p
+
+
+def _ten_nhip(nh):
+    if isinstance(nh, dict):
+        return ", ".join(f"{k}={v}" for k, v in nh.items() if v is not None) or "số AI ghi"
+    return str(nh)
+
+
+def _bo_trung_lap(ds):
+    """mục lặp (câu + cụm n-gram cùng chỗ, cùng lời) chỉ in một lần"""
+    ra, da = [], []
+    for x in (ds if isinstance(ds, list) else []):
+        if not isinstance(x, dict):
+            continue
+        try:
+            a, b = float(x.get("a", 0)), float(x.get("b", 0))
+        except (TypeError, ValueError):
+            continue
+        t = str(x.get("txt") or "").strip().lower()
+        if any(t == t2 and a < b2 and b > a2 for t2, a2, b2 in da):
+            continue
+        da.append((t, a, b))
+        ra.append(x)
+    return ra
+
+
+def _dong_cat(catj, dur_goc, dur_sau, f_tp):
+    """1.2.23 (F-13): dòng cắt trong Thống kê. Chưa chọn nhịp → «CHƯA CẮT» + SỐ ĐO (`do`) để AI/kênh chọn cat_tu_dong (kiểu + miền, không số
+    mẫu); đã cắt → thời lượng + nhịp + câu bị bỏ vì lặp (kèm lời). Trước: luôn in «sau cắt đề xuất Xs» (thời lượng cắt sẵn theo 'vua') → AI bị neo."""
+    D = []
+    if not isinstance(catj, dict) or not catj:
+        D.append(f"- Thời lượng gốc {dur_goc:.1f}s (chưa có đề xuất cắt)")
+        return D
+    if catj.get("nhip_nguon") == "chua_chon" or (catj.get("nhip") is None and "do" in catj):
+        D.append(f"- Thời lượng gốc {dur_goc:.1f}s — CHƯA CẮT (chưa chọn nhịp; giây bên dưới = giây gốc, máy tự dời khi cắt). "
+                 "Muốn cắt lặng/đệm/câu nói lại thì ghi trong công thức `cat_tu_dong`: {nhip: " + "|".join(_cat.NHIP)
+                 + " | hoặc số: lang_toi_da, lang_giu (giây ≥ 0), cat_dem, bo_lap (true|false), doan_toi_thieu (giây ≥ 0)}")
+        do = catj.get("do") if isinstance(catj.get("do"), dict) else {}
+        lg, dm = do.get("lang") or {}, do.get("dem") or {}
+        if lg or dm:
+            D.append(f"- Số đo (để chọn): {lg.get('so', 0)} khoảng lặng không dính lời, tổng {lg.get('tong_giay', 0)}s"
+                     + (f", p50 {lg.get('p50')}s · p75 {lg.get('p75')}s · p90 {lg.get('p90')}s · dài nhất {lg.get('dai_nhat')}s" if lg.get("so") else "")
+                     + f"; {dm.get('so', 0)} từ đệm (tổng {dm.get('tong_giay', 0)}s)")
+        lap = _bo_trung_lap(do.get("lap_ung_vien"))
+        if lap:
+            D.append(f"- Câu/cụm nói lại (ứng viên bỏ khi bo_lap): {len(lap)}")
+            for x in lap[:6]:
+                D.append(f"  - [{f_tp(float(x.get('a', 0))):.1f}–{f_tp(float(x.get('b', 0))):.1f}] «{_cat_ngan(x.get('txt'), 90)}»"
+                         + (f" → giữ câu sau «{_cat_ngan(x.get('giu_cau_sau'), 60)}»" if x.get("giu_cau_sau") else ""))
+        return D
+    giu_doc_khac = isinstance(catj.get("giu_doc"), list) and catj.get("giu_doc") and \
+        [(round(float(g.get("a", 0)), 3), round(float(g.get("b", 0)), 3)) for g in catj["giu_doc"] if isinstance(g, dict)] != \
+        [(round(float(g.get("a", 0)), 3), round(float(g.get("b", 0)), 3)) for g in (catj.get("giu") or []) if isinstance(g, dict)]
+    sau_that = float(catj.get("dur_sau") or dur_sau or 0)
+    if giu_doc_khac:
+        D.append(f"- Thời lượng gốc {dur_goc:.1f}s → đã cắt theo nhịp {_ten_nhip(catj.get('nhip'))} còn {sau_that:.1f}s (bỏ {catj.get('thong_ke', {})}); "
+                 f"giây bên dưới theo dòng thời gian lúc đọc ({dur_sau:.1f}s) — viết mốc theo đó, máy tự dời")
+    else:
+        D.append(f"- Thời lượng gốc {dur_goc:.1f}s → sau cắt {sau_that:.1f}s theo nhịp {_ten_nhip(catj.get('nhip'))} (bỏ {catj.get('thong_ke', {})})")
+    lb = _bo_trung_lap(catj.get("lap_bo"))
+    if lb:
+        D.append(f"- Lời bị bỏ vì nói lại ({len(lb)}; tắt bằng cat_tu_dong.bo_lap=false nếu sai):")
+        for x in lb[:6]:
+            D.append(f"  - «{_cat_ngan(x.get('txt'), 90)}»")
+    return D
+
+
 def viet(du_an):
-    """→ đường doc/tom-tat.md"""
+    """→ đường doc/tom-tat.md (+ doc/loi-cum.md: lời đầy đủ chia trang — F-19)"""
     d = os.path.join(du_an, "doc")
     viec = chung.doc_json(os.path.join(du_an, "viec.json"), {}) or {}
     nguon = chung.doc_json(os.path.join(d, "nguon.json"), {}) or {}
@@ -427,17 +653,20 @@ def viet(du_an):
     mat = chung.doc_json(os.path.join(d, "mat.json"), {}) or {}
     canh = chung.doc_json(os.path.join(d, "canh.json"), {}) or {}
     catj = chung.doc_json(os.path.join(d, "cat-de-xuat.json"), {}) or {}
-    tu, giu = loi.get("tu", []), catj.get("giu", [])
+    # 1.2.23 (F-13): giây thành phẩm in cho AI theo dòng thời gian AI ĐỌC (giu_doc) — in lại sau khi cong_thuc đã cắt theo nhịp AI chọn
+    # vẫn là dòng thời gian mà cong_thuc dời mốc từ đó (không dời hai lần); tệp cũ không có giu_doc → giu
+    tu, giu = loi.get("tu", []), _cat.giu_ai(catj)
     f_tp, _ = _cat.tao_anh_xa(giu) if giu else (lambda a: round(a, 3), None)
     chinh = next((n for n in nguon.get("nguon", []) if n.get("vai") == "chinh"), (nguon.get("nguon") or [{}])[0])
     fp = chinh.get("ffprobe", {}) or {}
     W, H = fp.get("w") or 1080, fp.get("h") or 1920
     dur_goc = catj.get("dur_goc") or fp.get("dur") or loi.get("dur") or 0
-    dur_sau = catj.get("dur_sau") or dur_goc
+    dur_sau = _cat.dur_ai(catj) or dur_goc
     so_tu = len(tu)
     noi = sum(c["b"] - c["a"] for c in loi.get("cau", [])) or dur_sau or 1
     toc_do = so_tu / noi * 60 if noi else 0
-    tk = _tu_khoa(tu)
+    nn_loi = _cat.ngon_ngu_loi(loi)                        # 1.2.23 (F-15): tệp cũ = vi; null = auto chưa rõ
+    tk = _tu_khoa(tu, stop=STOP if nn_loi == "vi" else set())
     L = []
     L.append(f"# Tóm tắt dự án `{viec.get('ten') or os.path.basename(du_an)}`")
     if viec.get("yeu_cau"):
@@ -446,8 +675,12 @@ def viet(du_an):
     L.extend(_may(nguon))
     L.append("")
     L.append("## Thống kê")
-    L.append(f"- Thời lượng gốc {dur_goc:.1f}s → sau cắt đề xuất {dur_sau:.1f}s (bỏ {catj.get('thong_ke', {})})")
+    L.extend(_dong_cat(catj, dur_goc, dur_sau, f_tp))
     L.append(f"- {so_tu} từ, {len(loi.get('cau', []))} câu, tốc độ nói ≈ {toc_do:.0f} từ/phút, {len(loi.get('dem', []))} từ đệm, {len(loi.get('lang', []))} khoảng lặng")
+    if nn_loi != "vi" or (loi.get("ngon_ngu_yeu_cau") or "vi") != "vi":
+        L.append(f"- Ngôn ngữ lời: `{nn_loi or 'chưa rõ'}` (việc yêu cầu `{loi.get('ngon_ngu_yeu_cau') or 'vi'}`)"
+                 + ("" if nn_loi == "vi" else " — từ đệm và luật câu lặp mặc định chỉ có cho tiếng Việt: máy KHÔNG đánh dấu từ đệm; "
+                    "muốn bỏ câu nói lại thì ghi cat_tu_dong.bo_lap=true"))
     if not tu:
         L.append("- Không có lời nói (nguồn không tiếng hoặc chỉ nhạc)")
     L.append("")
@@ -566,14 +799,37 @@ def viet(du_an):
     dh = _dau_hieu_cau(loi, f_tp)
     if dh:
         L.extend(dh); L.append("")
-    L.append("## Lời (giây THÀNH PHẨM sau cắt đề xuất)")
     cum = _cum_loi(tu, giu, f_tp)
+    # 1.2.23 (F-19): LỜI ĐẦY ĐỦ luôn ghi ra doc/loi-cum.md (mọi cụm, giây thành phẩm, chia trang có mục lục số dòng) — tóm tắt chỉ
+    # chứa phần đầu; trước đây phần còn lại trỏ tới loi.json (JSON từng từ, giây gốc, video dài hàng chục nghìn dòng → AI không đọc hết)
+    p_cum, muc_luc = None, []
+    try:
+        p_cum, muc_luc = _ghi_loi_cum(d, cum, _dau_hieu_cau(loi, f_tp, gioi_han=10 ** 9) if cum else [])
+    except OSError as ex:
+        chung.log(du_an, f"tóm tắt: không ghi được doc/loi-cum.md ({ex}) — AI chỉ thấy phần lời trong tóm tắt")
+    try:                                                   # 1.2.24: mốc từng từ + chỗ lặng thật (giây gốc) cho mép `cat`
+        am16_ = (nguon.get("chinh") or {}).get("am16") or nguon.get("am16")
+        p_tl = _ghi_tu_lang(d, tu, am16_)
+        if p_tl:
+            L.append(f"## Mốc TỪNG TỪ + CHỖ LẶNG THẬT (giây GỐC, để đặt mép `cat`): {p_tl} — mép cat nằm trong ‖lặng‖ thì sạch; "
+                     "rơi giữa lời → máy chặn `cat_giua_loi` một lần kèm hai cách sạch")
+            L.append("")
+    except Exception as ex:
+        chung.log(du_an, f"tóm tắt: không ghi được doc/tu-va-lang.md ({type(ex).__name__}: {ex})")
+    L.append("## Lời (giây THÀNH PHẨM sau cắt đề xuất)"
+             + (f" — ĐỦ {len(cum)} cụm ở {p_cum}" if p_cum and cum else ""))
     dau = "\n".join(L) + "\n"
     con = max(GIOI_HAN - len(dau) - 40, LOI_TOI_THIEU)     # R2: không để lời = 0 cụm khi đầu tóm tắt dài (khuôn quyết định, bài học)
     than = ""
     for i, c in enumerate(cum):
         if len(than) + len(c) + 1 > con:
-            than += f"… (còn {len(cum) - i} cụm, xem doc/loi.json)\n"
+            if p_cum:
+                trang = next((m for m in muc_luc if m["cum_den"] > i), None)
+                than += (f"… (còn {len(cum) - i} cụm — ĐỌC TIẾP trong {p_cum}"
+                         + (f": cụm {i + 1} nằm ở trang {trang['trang']} (dòng {trang['dong_tu']}–{trang['dong_den']}); mục lục trang ở đầu tệp"
+                            if trang else "") + ")\n")
+            else:
+                than += f"… (còn {len(cum) - i} cụm — không ghi được tệp lời đầy đủ; xem nhật ký)\n"
             break
         than += c + "\n"
     md = dau + than

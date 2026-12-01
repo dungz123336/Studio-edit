@@ -4,6 +4,9 @@ Hai loại:
 - loại PHỦ (vẽ trực tiếp, không cần nền): chớp trắng, qua đen, wipe tròn, wipe chéo, vệt sáng quét, light leak.
 - loại BIẾN DẠNG khung thật (lam_nen=True, dùng c.nen(t)): zoom mờ → trắng, lia nhoè, nhoè chuyển, đẩy vào, glitch RGB.
   Engine chưa cấp nền → mẫu vẽ bản thay thế dạng phủ (không biến dạng được) để vẫn có nhịp chuyển.
+  1.2.23 (H-01): loại biến dạng trả khung ĐỤC. Thẻ khai che_lop_duoi=True → đợt 2: engine (dung._ghep_duoi + lop.Ctx.lay_nen) cấp c.nen(t)
+  = khung ĐÃ GHÉP video chính + mọi lớp z thấp hơn đang hiện (b-roll, ảnh, chữ, thẻ) — các lớp đó biến dạng cùng, không còn biến mất;
+  lớp z cao hơn vẫn che lên mẫu. che_khi="<tham số>": chỉ che khi tham số đó > 0 (chop-trang: phoi).
 Nên đặt anim vào/ra của lớp = none (mẫu tự lo đường cong cường độ).
 """
 import math, random
@@ -12,9 +15,13 @@ import cv2
 import numpy as np
 
 from dung.mau import dang_ky
+from dung.mau.canh import dang_ky_nhom
 from dung.mau.chu_hieu_ung import kep, pha, e_out, e_in_out, e_expo, rgba, nen_hop, nhoe_np, s_px
 
 HOP_KHUNG = {"anchor": "tl", "x": 0, "y": 0, "w": 1, "h": 1}
+# 1.2.23 (H-01): giới hạn vật lý của loại biến dạng — nối vào mo_ta để AI đọc trong `tu_dien --mau <id>` / `mau --id`
+CHI_NEN = (" · GIỚI HẠN: trả khung ĐỤC dựng từ khung đã ghép (video chính + mọi lớp z thấp hơn đang hiện: b-roll, ảnh, chữ, thẻ — các lớp đó "
+           "biến dạng cùng); lớp z cao hơn che lên mẫu và KHÔNG biến dạng theo → muốn chữ/thẻ bị cuốn theo chuyển cảnh thì đặt z thấp hơn mẫu")
 
 
 def _env(u, dinh=0.5, len_=1.0, xuong=1.0):
@@ -98,13 +105,12 @@ def _mau_list(c, v, md):
 
 
 # ---------------------------------------------------------------- chớp trắng ----
-@dang_ky(id="mau.chop-trang", nhom="chuyen_canh", ten="Chớp trắng (loé phơi sáng)",
-         mo_ta="loé sáng 3–6 khung như đèn flash: khung thật cháy sáng rồi trắng (có nền) hoặc phủ màu sáng — đổi trạng thái, tiết lộ",
+@dang_ky_nhom(id="mau.chop-trang", nhom="chuyen_canh", ten="Chớp trắng (loé phơi sáng)",
+         mo_ta="loé sáng 3–6 khung như đèn flash: khung thật cháy sáng rồi trắng (có nền) hoặc phủ màu sáng — đổi trạng thái, tiết lộ" + CHI_NEN,
          hop_nghia=["tiết lộ", "bùng nổ", "đổi cảnh", "bất ngờ", "flash", "chụp ảnh"],
-         tham_so={"mau": "màu loé (sang)", "do": "0..1 cường độ (0.95)", "dinh": "vị trí đỉnh 0..1 (0.35)", "phoi": "0..3 cháy sáng khung thật trước khi trắng (1.5)"},
+         tham_so={"mau": "màu loé (sang)", "do": "0..1 cường độ (0.95)", "dinh": "vị trí đỉnh 0..1 (0.35)", "phoi": "0..3 cháy sáng khung thật trước khi trắng (1.5); 0 = chỉ phủ màu trong suốt, không che lớp dưới"},
          mac_dinh={"mau": "sang", "do": 0.95, "dinh": 0.35, "phoi": 1.5},
-         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, dong=True,
-         sfx_goi_y=["chớp máy ảnh", "bùm sáng", "whoosh ngắn"],
+         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, che_lop_duoi=True, che_khi="phoi", dong=True,
          vi_du={})
 def chop_trang(t, dur, W, H, c, p):
     k = float(p.get("do", 0.95)) * _env(_u(t, dur), float(p.get("dinh", 0.35)), 0.7, 1.6)
@@ -118,13 +124,12 @@ def chop_trang(t, dur, W, H, c, p):
 
 
 # ---------------------------------------------------------------- qua đen ----
-@dang_ky(id="mau.qua-den", nhom="chuyen_canh", ten="Qua đen (dip to black)",
+@dang_ky_nhom(id="mau.qua-den", nhom="chuyen_canh", ten="Qua đen (dip to black)",
          mo_ta="tối dần về đen (hoặc màu) rồi sáng lại, có thể giữ đen một nhịp ở giữa — khép một ý, sang chương, điện ảnh",
          hop_nghia=["khép lại", "sang chương", "thời gian trôi", "điện ảnh", "lắng"],
          tham_so={"mau": "màu (#000000)", "do": "0..1 độ tối ở giữa (1)", "giu": "phần thời gian giữ đen ở giữa 0..0.6 (0.15)"},
          mac_dinh={"mau": "#000000", "do": 1.0, "giu": 0.15},
          hop=HOP_KHUNG, toan_khung=True, dong=True,
-         sfx_goi_y=["trầm dài", "whoosh chậm"],
          vi_du={})
 def qua_den(t, dur, W, H, c, p):
     u = _u(t, dur)
@@ -150,13 +155,12 @@ def _zoom_mo(img, amt, tam, n=6):
     return acc
 
 
-@dang_ky(id="mau.zoom-mo-trang", nhom="chuyen_canh", ten="Zoom mờ toả tâm → trắng",
-         mo_ta="khung thật phóng nhoè toả từ tâm (zoom blur) rồi bùng trắng — đẩy người xem sang chế độ mới; thiếu nền thì chỉ bùng sáng toả tâm",
+@dang_ky_nhom(id="mau.zoom-mo-trang", nhom="chuyen_canh", ten="Zoom mờ toả tâm → trắng",
+         mo_ta="khung thật phóng nhoè toả từ tâm (zoom blur) rồi bùng trắng — đẩy người xem sang chế độ mới; thiếu nền thì chỉ bùng sáng toả tâm" + CHI_NEN,
          hop_nghia=["bùng nổ", "chuyển chế độ", "dồn nén", "tăng tốc", "lao vào"],
          tham_so={"tam": "[x,y] tâm 0..1 ([0.5,0.45])", "zoom": "độ phóng nhoè tối đa (0.22)", "mau": "màu trắng cuối (sang)", "trang_tu": "từ đâu bắt đầu trắng 0..1 (0.55)"},
          mac_dinh={"tam": [0.5, 0.45], "zoom": 0.22, "mau": "sang", "trang_tu": 0.55},
-         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, dong=True,
-         sfx_goi_y=["whoosh lao tới", "bùm sáng"],
+         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, che_lop_duoi=True, dong=True,
          vi_du={})
 def zoom_mo_trang(t, dur, W, H, c, p):
     u = _u(t, dur)
@@ -180,13 +184,12 @@ def zoom_mo_trang(t, dur, W, H, c, p):
 
 
 # ---------------------------------------------------------------- lia nhoè ----
-@dang_ky(id="mau.lia-nhoe", nhom="chuyen_canh", ten="Lia nhoè (whip pan)",
-         mo_ta="khung lao ngang/dọc như máy lia nhanh, nhoè chuyển động mạnh ở giữa — nối hai cảnh cùng nhịp nhanh; thiếu nền thì phủ vệt nhoè sáng",
+@dang_ky_nhom(id="mau.lia-nhoe", nhom="chuyen_canh", ten="Lia nhoè (whip pan)",
+         mo_ta="khung lao ngang/dọc như máy lia nhanh, nhoè chuyển động mạnh ở giữa — nối hai cảnh cùng nhịp nhanh; thiếu nền thì phủ vệt nhoè sáng" + CHI_NEN,
          hop_nghia=["nhanh", "năng động", "chuyển ý nhanh", "lướt", "tiếp theo"],
          tham_so={"huong": "trai|phai|len|xuong (trai)", "do": "độ nhoè tối đa (× rộng khung, 0.09)", "dich": "quãng lia (× khung, 0.3)"},
          mac_dinh={"huong": "trai", "do": 0.09, "dich": 0.3},
-         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, dong=True,
-         sfx_goi_y=["whoosh lia", "vút nhanh"],
+         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, che_lop_duoi=True, dong=True,
          vi_du={})
 def lia_nhoe(t, dur, W, H, c, p):
     u = _u(t, dur)
@@ -218,13 +221,12 @@ def lia_nhoe(t, dur, W, H, c, p):
 
 
 # ---------------------------------------------------------------- nhoè chuyển ----
-@dang_ky(id="mau.nhoe-chuyen", nhom="chuyen_canh", ten="Nhoè chuyển (hoà tan mềm)",
-         mo_ta="khung nhoè dần lên đỉnh ở nhát cắt rồi nét lại, sáng nhẹ và phóng rất nhẹ — nối hai cảnh êm như hoà tan",
+@dang_ky_nhom(id="mau.nhoe-chuyen", nhom="chuyen_canh", ten="Nhoè chuyển (hoà tan mềm)",
+         mo_ta="khung nhoè dần lên đỉnh ở nhát cắt rồi nét lại, sáng nhẹ và phóng rất nhẹ — nối hai cảnh êm như hoà tan" + CHI_NEN,
          hop_nghia=["mềm", "trôi", "chuyển nhẹ", "hồi tưởng", "thời gian"],
          tham_so={"do": "độ nhoè tối đa px@1080 (36)", "phong": "phóng thêm ở đỉnh (0.03)", "sang": "0..1 sáng thêm ở đỉnh (0.12)"},
          mac_dinh={"do": 36, "phong": 0.03, "sang": 0.12},
-         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, dong=True,
-         sfx_goi_y=["whoosh mềm", "gió nhẹ"],
+         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, che_lop_duoi=True, dong=True,
          vi_du={})
 def nhoe_chuyen(t, dur, W, H, c, p):
     env = e_in_out(_env(_u(t, dur)))
@@ -242,14 +244,13 @@ def nhoe_chuyen(t, dur, W, H, c, p):
 
 
 # ---------------------------------------------------------------- đẩy vào ----
-@dang_ky(id="mau.day-vao", nhom="chuyen_canh", ten="Đẩy vào nhanh (punch-in)",
-         mo_ta="cú phóng khung 100→112% trong ~0,15 s rồi giữ (tuỳ chọn rung nhẹ lúc chạm) — nhấn câu chốt; kéo dài lớp bao lâu thì giữ bấy lâu",
+@dang_ky_nhom(id="mau.day-vao", nhom="chuyen_canh", ten="Đẩy vào nhanh (punch-in)",
+         mo_ta="cú phóng khung 100→112% trong ~0,15 s rồi giữ (tuỳ chọn rung nhẹ lúc chạm) — nhấn câu chốt; kéo dài lớp bao lâu thì giữ bấy lâu" + CHI_NEN,
          hop_nghia=["nhấn mạnh", "câu chốt", "bất ngờ", "zoom", "chú ý"],
          tham_so={"z": "tỉ lệ phóng (1.12)", "dai": "giây phóng (0.15)", "tam": "[x,y] tâm phóng 0..1 ([0.5,0.4])", "rung": "biên độ rung lúc chạm px@1080 (6)",
                   "ra": "true = thả về 100% ở cuối lớp", "dai_ra": "giây thả (0.15)"},
          mac_dinh={"z": 1.12, "dai": 0.15, "tam": [0.5, 0.4], "rung": 6, "ra": False, "dai_ra": 0.15},
-         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, dong=True,
-         sfx_goi_y=["bụp trầm", "whoosh ngắn"],
+         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, che_lop_duoi=True, dong=True,
          vi_du={})
 def day_vao(t, dur, W, H, c, p):
     nen = nen_hop(c, t, W, H)
@@ -276,14 +277,13 @@ def _dich(a, dx, dy=0):
     return np.roll(np.roll(a, int(round(dy)), axis=0), int(round(dx)), axis=1)
 
 
-@dang_ky(id="mau.glitch-rgb", nhom="chuyen_canh", ten="Glitch RGB tách kênh",
-         mo_ta="khung nhiễu số: tách kênh đỏ/xanh lệch nhau, cắt lát trượt ngang, vạch quét — chuyển cảnh công nghệ/lỗi; thiếu nền thì phủ khối nhiễu màu",
+@dang_ky_nhom(id="mau.glitch-rgb", nhom="chuyen_canh", ten="Glitch RGB tách kênh",
+         mo_ta="khung nhiễu số: tách kênh đỏ/xanh lệch nhau, cắt lát trượt ngang, vạch quét — chuyển cảnh công nghệ/lỗi; thiếu nền thì phủ khối nhiễu màu" + CHI_NEN,
          hop_nghia=["lỗi", "công nghệ", "hack", "game", "nhiễu", "kỹ thuật số"],
          tham_so={"tach": "độ tách kênh tối đa (× rộng khung, 0.035)", "lat": "số lát cắt (9)", "lech": "độ trượt lát (× rộng, 0.08)",
                   "vach": "0..1 vạch quét tối (0.25)", "hat": "hạt ngẫu nhiên (1)", "nhip": "số lần đổi mẫu nhiễu/giây (20)"},
          mac_dinh={"tach": 0.035, "lat": 9, "lech": 0.08, "vach": 0.25, "hat": 1, "nhip": 20},
-         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, dong=True,
-         sfx_goi_y=["glitch điện tử", "nhiễu sóng", "bíp lỗi"],
+         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, che_lop_duoi=True, dong=True,
          vi_du={})
 def glitch_rgb(t, dur, W, H, c, p):
     u = _u(t, dur)
@@ -315,14 +315,13 @@ def glitch_rgb(t, dur, W, H, c, p):
 
 
 # ---------------------------------------------------------------- vệt sáng quét ----
-@dang_ky(id="mau.vet-sang", nhom="chuyen_canh", ten="Vệt sáng quét (shine)",
+@dang_ky_nhom(id="mau.vet-sang", nhom="chuyen_canh", ten="Vệt sáng quét (shine)",
          mo_ta="một vệt sáng chéo (lõi sáng + quầng mềm) quét ngang cả khung như ánh phản chiếu kính — chuyển cảnh mềm có không khí, làm 'bóng' sản phẩm",
          hop_nghia=["sáng bóng", "cao cấp", "mới", "sản phẩm", "chuyển mềm", "ánh sáng"],
          tham_so={"mau": "màu vệt (sang)", "goc": "góc vệt (độ so với phương dọc, 25)", "rong": "bề rộng lõi (× khung, 0.05)",
                   "quang": "bề rộng quầng (× khung, 0.22)", "do": "0..1 cường độ (0.75)", "huong": "trai_phai|phai_trai (trai_phai)"},
          mac_dinh={"mau": "sang", "goc": 25, "rong": 0.05, "quang": 0.22, "do": 0.75, "huong": "trai_phai"},
          hop=HOP_KHUNG, toan_khung=True, dong=True,
-         sfx_goi_y=["ting sáng", "whoosh sáng"],
          vi_du={})
 def vet_sang(t, dur, W, H, c, p):
     u = _u(t, dur)
@@ -341,14 +340,13 @@ def vet_sang(t, dur, W, H, c, p):
 
 
 # ---------------------------------------------------------------- light leak ----
-@dang_ky(id="mau.light-leak", nhom="chuyen_canh", ten="Light leak (loá sáng phim)",
+@dang_ky_nhom(id="mau.light-leak", nhom="chuyen_canh", ten="Light leak (loá sáng phim)",
          mo_ta="các mảng sáng màu ấm/loá phim trôi chéo qua khung, bừng lên rồi tắt — chuyển cảnh cảm xúc, hoài niệm, mùa hè, vlog",
          hop_nghia=["ấm áp", "hoài niệm", "vlog", "cảm xúc", "điện ảnh", "mùa hè"],
          tham_so={"mau": "list màu các mảng (['nhan','sang','nhan2'])", "so": "số mảng (4)", "do": "0..1 cường độ (0.85)",
                   "huong": "[dx,dy] hướng trôi (× khung, [0.5,-0.25])", "co": "cỡ mảng (× cạnh dài, 0.45)", "hat": "hạt ngẫu nhiên (3)"},
          mac_dinh={"mau": ["nhan", "sang", "nhan2"], "so": 4, "do": 0.85, "huong": [0.5, -0.25], "co": 0.45, "hat": 3},
          hop=HOP_KHUNG, toan_khung=True, dong=True,
-         sfx_goi_y=["ngân ấm", "whoosh mềm"],
          vi_du={})
 def light_leak(t, dur, W, H, c, p):
     u = _u(t, dur)
@@ -393,14 +391,13 @@ def _pha_che_mo(u, kieu, i, tre, n):
     return False, kep((2 * u - 1) * (1 + tre * (n - 1)) - (n - 1 - i) * tre)
 
 
-@dang_ky(id="mau.wipe-tron", nhom="chuyen_canh", ten="Wipe tròn (mở/đóng ống kính)",
+@dang_ky_nhom(id="mau.wipe-tron", nhom="chuyen_canh", ten="Wipe tròn (mở/đóng ống kính)",
          mo_ta="các vòng tròn màu nở từ một điểm che kín khung rồi khoét lỗ tròn mở ra cảnh mới (nhiều lớp màu lệch nhịp tạo viền)",
          hop_nghia=["chuyển cảnh", "vui", "năng động", "mở ra", "tiếp theo", "hoạt hình"],
          tham_so={"mau": "list màu các lớp (dưới → trên) (['nhan2','nhan'])", "tam": "[x,y] tâm 0..1 ([0.5,0.5])", "tre": "lệch nhịp giữa lớp (0.18)",
                   "kieu": "che_mo|che|mo (che_mo)", "mem": "độ mềm mép (× khung, 0.002)"},
          mac_dinh={"mau": ["nhan2", "nhan"], "tam": [0.5, 0.5], "tre": 0.18, "kieu": "che_mo", "mem": 0.002},
          hop=HOP_KHUNG, toan_khung=True, dong=True,
-         sfx_goi_y=["whoosh tròn", "pop lớn"],
          vi_du={})
 def wipe_tron(t, dur, W, H, c, p):
     u = _u(t, dur)
@@ -447,15 +444,14 @@ def _nua_phang(W, H, ca, sa, nguong):
 
 
 # ---------------------------------------------------------------- wipe chéo ----
-@dang_ky(id="mau.wipe-cheo", nhom="chuyen_canh", ten="Wipe chéo nhiều dải màu",
+@dang_ky_nhom(id="mau.wipe-cheo", nhom="chuyen_canh", ten="Wipe chéo nhiều dải màu",
          mo_ta="các dải màu chéo quét ngang che kín khung rồi trượt tiếp để lộ cảnh mới, lệch nhịp nhau tạo sọc — chuyển cảnh gọn, hiện đại",
          hop_nghia=["chuyển cảnh", "hiện đại", "gọn", "tiếp theo", "năng động", "tin tức"],
          tham_so={"mau": "list màu các dải (dưới → trên) (['nhan','toi'])", "goc": "góc quét (độ, 30 = chéo xuống)", "tre": "lệch nhịp giữa dải (0.16)",
                   "kieu": "che_mo|che|mo (che_mo)", "huong": "trai_phai|phai_trai (trai_phai)", "mem": "độ mềm mép (× khung, 0.002)"},
          mac_dinh={"mau": ["nhan", "toi"], "goc": 30, "tre": 0.16, "kieu": "che_mo", "huong": "trai_phai", "mem": 0.002},
          hop=HOP_KHUNG, toan_khung=True, dong=True,
-         sfx_goi_y=["whoosh quét", "vút"],
-         vi_du={"mau": ["nhan2", "nhan", "toi"]})
+         vi_du={})
 def wipe_cheo(t, dur, W, H, c, p):
     u = _u(t, dur)
     g = math.radians(float(p.get("goc", 30)))
@@ -539,13 +535,12 @@ def _ghep_rgba(duoi, tren):
     return ra
 
 
-@dang_ky(id="mau.lat-3d", nhom="chuyen_canh", ten="Lật 3D (khung quay như tấm thẻ)",
-         mo_ta="cả khung cũ quay quanh trục giữa (dọc hoặc ngang) như lật tấm thẻ, mặt sau là cảnh mới quay tới phẳng; nền phía sau tối mờ — đổi ý rõ, có chiều sâu",
+@dang_ky_nhom(id="mau.lat-3d", nhom="chuyen_canh", ten="Lật 3D (khung quay như tấm thẻ)",
+         mo_ta="cả khung cũ quay quanh trục giữa (dọc hoặc ngang) như lật tấm thẻ, mặt sau là cảnh mới quay tới phẳng; nền phía sau tối mờ — đổi ý rõ, có chiều sâu" + CHI_NEN,
          hop_nghia=["lật", "mặt khác", "đổi ý", "trước sau", "3D", "thẻ"],
          tham_so={"truc": "doc|ngang (doc)", "huong": "1|-1 chiều quay (1)", "nen_toi": "0..1 độ tối nền sau (0.75)", "ease": "in_out|out (in_out)"},
          mac_dinh={"truc": "doc", "huong": 1, "nen_toi": 0.75, "ease": "in_out"},
-         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, dong=True,
-         sfx_goi_y=["whoosh lật", "vút"],
+         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, che_lop_duoi=True, dong=True,
          vi_du={})
 def lat_3d(t, dur, W, H, c, p):
     u = _u(t, dur)
@@ -571,13 +566,12 @@ def lat_3d(t, dur, W, H, c, p):
     return _ghep_rgba(nen, mat)
 
 
-@dang_ky(id="mau.lap-phuong", nhom="chuyen_canh", ten="Lập phương 3D (cube spin)",
-         mo_ta="hai cảnh là hai mặt kề của một khối lập phương, khối xoay sang mặt mới (ngang hoặc dọc); góc cạnh tối dần — chuyển mục, chuyển bước",
+@dang_ky_nhom(id="mau.lap-phuong", nhom="chuyen_canh", ten="Lập phương 3D (cube spin)",
+         mo_ta="hai cảnh là hai mặt kề của một khối lập phương, khối xoay sang mặt mới (ngang hoặc dọc); góc cạnh tối dần — chuyển mục, chuyển bước" + CHI_NEN,
          hop_nghia=["bước tiếp", "mục mới", "đổi cảnh", "3D", "khối"],
          tham_so={"huong": "trai|phai|len|xuong (trai)", "ease": "in_out|out (in_out)", "sang_canh": "0..1 độ tối ở góc xoay (0.45)"},
          mac_dinh={"huong": "trai", "ease": "in_out", "sang_canh": 0.45},
-         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, dong=True,
-         sfx_goi_y=["whoosh nặng", "khối xoay"],
+         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, che_lop_duoi=True, dong=True,
          vi_du={})
 def lap_phuong(t, dur, W, H, c, p):
     u = _u(t, dur)

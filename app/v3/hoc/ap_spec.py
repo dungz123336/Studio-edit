@@ -6,8 +6,9 @@
    AI ghi gì thì giữ nguyên — spec chỉ là mặc định của KÊNH. 1.2.21: CHỈ ÁNH XẠ trường spec → trường công thức (số đo của mẫu);
    không có hệ số/số cứng của máy (viền 6, bóng, nền, chấm gu font): chỗ spec chỉ nói "có" (vien/bong true) thì lấy từ quyết định
    kênh (qd) nếu được truyền, không thì để trống → cong_thuc điền theo quyết định kênh / báo thieu_truong.
-2) cong_thuc_tu_spec(spec, du_an, ...): sinh một công thức THỬ hoàn toàn từ spec + lời của clip thử (không AI) — để vòng đo
-   "học → dựng lại → so với mẫu" chạy tự động (kiem_thu/hoc_vong.py).
+2) 1.2.23 (J-13): công thức THỬ từ spec (cong_thuc_tu_spec + _phan_bo_vao + _lop_theo_dong_tac + MAU_THEO_DO_MAY, mang số thử
+   #FFFFFF/#111111, tc 0.5/0.1, w 0.86 h 0.14, phụ đề cum) đã CHUYỂN sang v3/kiem_thu/cong_thuc_thu.py (bộ thử nội bộ, không đóng gói);
+   lệnh `python ap_spec.py <spec> <du_an>` (ghi đè cong-thuc.json dự án) đã gỡ.
 """
 import os, sys, json, re, copy
 
@@ -134,8 +135,14 @@ def _kieu_dang_chu(spec, vai, qd=None):
     return kd
 
 
+_RE_MAU = re.compile(r"^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$")
+
+
 def _kieu_dang_the(spec, qd=None):
-    """graphics_vocab.the (số đo của mẫu) → kieu_dang thẻ; màu nền thẻ = pal.toi đo được (độ trong nen_mo không có số → để quyết định kênh)"""
+    """graphics_vocab.the (số đo của mẫu) → kieu_dang thẻ.
+    1.2.23 (J-12): màu nền thẻ CHỈ lấy từ số đo nền thẻ `graphics_vocab.the.nen_mau` (#RRGGBB[AA]); nền mờ (nen_mo) mà số đo không có
+    độ trong (#RRGGBB) → không điền. Không có số đo → để trống: cong_thuc lấy quyết định kênh / báo thieu_truong. Trước: palette.toi
+    (màu TỐI NHẤT trong mọi màu đo — với thẻ vàng chữ đen chính là màu CHỮ) → mọi thẻ AI không ghi màu thành nền đen, trái mẫu."""
     gt = (spec.get("graphics_vocab") or {}).get("the") or {}
     pal = spec.get("palette") or {}
     kd = {}
@@ -150,8 +157,9 @@ def _kieu_dang_the(spec, qd=None):
         kd["vien"] = {"w": float(cv), "mau": mau_vien}
     elif cv is False or (isinstance(cv, (int, float)) and not isinstance(cv, bool) and cv == 0):
         kd["vien"] = None
-    if pal.get("toi") and not gt.get("nen_mo"):
-        kd["mau"] = pal["toi"]
+    nm = gt.get("nen_mau")
+    if isinstance(nm, str) and _RE_MAU.match(nm) and not (gt.get("nen_mo") and len(nm) == 7):
+        kd["mau"] = nm
     return kd
 
 
@@ -261,7 +269,7 @@ def ap_vao_cong_thuc(ct, spec, ghi=None, qd=None):
             pd["karaoke"] = False
         n += 1
     if rr.get("phu_de_toi_da_chu") and not pd.get("toi_da_chu"):
-        pd["toi_da_chu"] = max(10, int(rr["phu_de_toi_da_chu"])) if pd.get("hien") == "dan" else int(rr["phu_de_toi_da_chu"]); n += 1
+        pd["toi_da_chu"] = int(rr["phu_de_toi_da_chu"]); n += 1          # 1.2.22: số của mẫu (bỏ sàn 10 của máy khi hiện dần)
     ts_pd = (spec.get("type_scale") or {}).get("phu_de") or {}
     if ts_pd:
         kd = pd.setdefault("kieu_dang", {}) if isinstance(pd.get("kieu_dang"), dict) else pd.setdefault("kieu_dang", {})
@@ -301,120 +309,3 @@ def ap_vao_cong_thuc(ct, spec, ghi=None, qd=None):
     if ghi is not None and n:
         ghi.append({"lop": "phong_cach", "sua": "ban_sac", "mo_ta": f"điền {n} trường AI bỏ trống theo bản sắc kênh (spec)"})
     return n
-
-
-# ------------------------------------------------------------------ công thức THỬ từ spec (vòng đo tự động, không AI)
-MAU_THEO_DO_MAY = {"doi_ky_tu": "mau.giai-ma", "mask_reveal": "mau.viet-tay", "typewriter": "mau.go-may"}
-
-
-def _phan_bo_vao(mv, n):
-    """n lớp → danh sách động tác VÀO theo đúng tỉ lệ tan_suat của mẫu (mỗi lớp một kiểu), có kiểu máy gốc do_may"""
-    ds = [x for x in (mv.get("vao") or []) if isinstance(x, dict) and x.get("kieu")]
-    if not ds:
-        return [None] * n
-    tong = sum(float(x.get("tan_suat", 0) or 0) for x in ds) or 1.0
-    ra, dem = [], [0.0] * len(ds)
-    for i in range(n):
-        j = max(range(len(ds)), key=lambda k: float(ds[k].get("tan_suat", 0) or 0) / tong * (i + 1) - dem[k])
-        dem[j] += 1
-        ra.append(ds[j])
-    return ra
-
-
-def _lop_theo_dong_tac(dt, text, kd, vt, t0, t1, lid, spec):
-    """một động tác VÀO (của spec) → lớp phù hợp: kiểu máy đặc trưng → mẫu đồ hoạ tương ứng; còn lại → lớp chữ + anim"""
-    do_may = (dt or {}).get("do_may") or (dt or {}).get("kieu")
-    pal = spec.get("palette") or {}
-    if do_may in MAU_THEO_DO_MAY:
-        ts = {"chu": text, "font": kd.get("font", "nhan"), "mau_chu": kd.get("mau") or pal.get("nhan") or "#FFFFFF", "hoa": bool(kd.get("hoa"))}
-        if kd.get("co"):
-            ts["co"] = kd["co"]
-        if kd.get("dam"):
-            ts["dam"] = kd["dam"]
-        if kd.get("vien") == []:
-            ts["vien"] = 0
-        if (dt or {}).get("dai"):
-            ts["dai"] = float(dt["dai"])
-        l = {"id": lid, "kieu": "mau", "t0": t0, "t1": t1, "noi_dung": {"mau": MAU_THEO_DO_MAY[do_may], "tham_so": ts},
-             "vi_tri": dict(vt, w=vt.get("w", 0.86), h=vt.get("h", 0.14))}
-        return l
-    l = {"id": lid, "kieu": "chu", "t0": t0, "t1": t1, "noi_dung": {"text": text}, "kieu_dang": kd, "vi_tri": dict(vt)}
-    a = {}
-    v = _dong_tac({"vao": [dt]}, "vao") if dt else None
-    if v:
-        a["vao"] = v
-    r = _dong_tac(spec.get("motion_vocab") or {}, "ra")
-    if r:
-        a["ra"] = r
-    if do_may == "word_by_word":
-        a["tach"] = "tu"
-        n_tu = max(1, len(text.split()))
-        a["so_le"] = round(min(0.5, float((dt or {}).get("dai", 1.0) or 1.0) / n_tu), 3)
-    elif (spec.get("motion_vocab") or {}).get("tach") in ("tu", "ky_tu"):
-        a["tach"] = spec["motion_vocab"]["tach"]
-    if a:
-        l["anim"] = a
-    return l
-
-
-def cong_thuc_tu_spec(spec, du_an, so_lop=8, dai_lop=2.6, ghi_chu="công thức thử từ spec", qd=None):
-    """lời của clip thử (doc/loi.json + cat-de-xuat) → chọn câu có từ khoá → lớp chữ/thẻ theo spec, đúng giây thành phẩm"""
-    from doc import cat as _cat
-    loi = chung.doc_json(os.path.join(du_an, "doc", "loi.json"), {}) or {}
-    dx = chung.doc_json(os.path.join(du_an, "doc", "cat-de-xuat.json"), {}) or {}
-    giu = dx.get("giu") or []
-    f_tp, _ = _cat.tao_anh_xa(giu) if giu else (lambda a: a, None)
-    dur_tp = float(dx.get("dur_sau") or loi.get("dur") or 30)
-    cau = [c for c in (loi.get("cau") or []) if c.get("txt")]
-    lop = []
-    mv = spec.get("motion_vocab") or {}
-    anim = _anim_spec(mv)
-    n_tieu = 0
-    buoc = max(1, len(cau) // max(1, so_lop))
-    chon = cau[::buoc][:so_lop]
-    pb_vao = _phan_bo_vao(mv, len(chon))
-    for i, c in enumerate(chon):
-        tu = [w for w in re.findall(r"\w+", c["txt"]) if len(w) > 2]
-        if not tu:
-            continue
-        text = " ".join(tu[:3]) if i % 2 else " ".join(tu[:2])
-        t0 = round(f_tp(c["a"]), 2)
-        t1 = round(min(dur_tp - 0.2, t0 + dai_lop), 2)
-        if t1 - t0 < 0.8:
-            continue
-        vai = "tieu_de" if i % 3 == 0 else ("the" if i % 3 == 1 else "nhan")
-        if vai == "the":
-            l = {"id": f"s{i}", "kieu": "the", "t0": t0, "t1": t1, "noi_dung": {"text": text.capitalize()}, "kieu_dang": _kieu_dang_the(spec, qd)}
-            vt = _anchor(spec, "the") or _anchor(spec, "nhan") or {"anchor": "tc", "x": 0.5, "y": 0.14}
-        else:
-            kd = _kieu_dang_chu(spec, vai, qd)
-            vt = _anchor(spec, vai) or {"anchor": "tc", "x": 0.5, "y": 0.1}
-            l = _lop_theo_dong_tac(pb_vao[i], text.upper() if kd.get("hoa") else text, kd, vt, t0, t1, f"s{i}", spec)
-            n_tieu += vai == "tieu_de"
-            lop.append(l)
-            continue
-        l["vi_tri"] = dict(vt)
-        if anim:
-            l["anim"] = copy.deepcopy(anim)
-        lop.append(l)
-    pal = spec.get("palette") or {}
-    ct = {"y_do": {"video_ve": "thử áp bản sắc học được", "ngon_ngu_hinh_anh": spec.get("ghi_chu", "")[:200]},
-          "phong_cach": {"mau_nhan": pal.get("nhan") or "#FFFFFF", "mau_nhan2": pal.get("nhan2") or pal.get("sang") or "#FFFFFF",
-                         "mau_sang": pal.get("sang") or "#FFFFFF", "mau_toi": pal.get("toi") or "#111111"},
-          "lop": lop, "phu_de": {}, "am": {}, "ghi_chu": ghi_chu}
-    ap_vao_cong_thuc(ct, spec, qd=qd)
-    if not ct["phu_de"].get("che_do"):
-        ct["phu_de"]["che_do"] = "cum"
-    return ct
-
-
-if __name__ == "__main__":
-    import argparse
-    ap = argparse.ArgumentParser()
-    ap.add_argument("spec"); ap.add_argument("du_an"); ap.add_argument("--ra")
-    a = ap.parse_args()
-    sp = chung.doc_json(a.spec)
-    ct = cong_thuc_tu_spec(sp, a.du_an)
-    p = a.ra or os.path.join(a.du_an, "cong-thuc.json")
-    chung.ghi_json(p, ct)
-    print(p, len(ct["lop"]), "lớp")

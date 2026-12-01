@@ -336,7 +336,9 @@ def vet_nhoe_toi_da(anim, fps):
 
 
 def bien_do(anim, n_phan=1):
-    """biên độ dịch chuyển/scale tối đa của anim → {"x","y","scale","blur"} (để tính lề hộp sprite)"""
+    """biên độ dịch chuyển/scale tối đa của anim → {"x","y","scale","blur","rot3d","rot"} (để tính lề hộp sprite).
+    G-15 (1.2.23): thêm "rot" = góc xoay phẳng lớn nhất (độ, trị tuyệt đối): vào/ra (lớn nhất của tu/toi) + keyframe (trang_thai CỘNG hai
+    phần), nhân hệ số vượt đích khi ease back/spring — Lop.hop nới hộp theo hình bao của khối đã xoay (trước: góc chữ/ảnh xoay bị cắt)."""
     anim = anim or {}
     mx = my = 0.0; ms = 1.0; mb = 0.0; r3 = 0.0
     for v in (_vao_ra(anim, "vao").get("tu", {}), _vao_ra(anim, "ra").get("toi", {}), *(anim.get("keyframes") or [])):
@@ -346,6 +348,15 @@ def bien_do(anim, n_phan=1):
         ms = max(ms, s if s > 1 else 1.0)
         mb = max(mb, float(v.get("blur", 0)))
     e_back = MAC_DINH["ease"]["back_overshoot"] * 0.1 + 1.0     # back vượt ~10%
-    if any((_vao_ra(anim, k).get("ease") in ("back", "spring")) for k in ("vao", "ra")):
+    vuot_vr = any((_vao_ra(anim, k).get("ease") in ("back", "spring")) for k in ("vao", "ra"))
+    if vuot_vr:
         ms = max(ms, e_back)
-    return {"x": mx, "y": my, "scale": ms, "blur": mb, "rot3d": r3}
+    r_vr = max(abs(float((_vao_ra(anim, "vao").get("tu") or {}).get("rot", 0) or 0)),
+               abs(float((_vao_ra(anim, "ra").get("toi") or {}).get("rot", 0) or 0)))
+    kfs = anim.get("keyframes") or []
+    r_kf = max([abs(float(k.get("rot", 0) or 0)) for k in kfs] or [0.0])
+    if vuot_vr:
+        r_vr *= e_back
+    if any((k.get("ease") or anim.get("keyframe_ease")) in ("back", "spring") for k in kfs):
+        r_kf *= e_back
+    return {"x": mx, "y": my, "scale": ms, "blur": mb, "rot3d": r3, "rot": min(180.0, r_vr + r_kf)}

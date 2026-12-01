@@ -1,6 +1,8 @@
 # Studio edit — Windows
 
-Bản mã nguồn Studio 1.2.21 được chủ repository chỉnh sửa, có bộ mở dành cho Windows 10/11 x64. Mã nguồn ứng dụng nằm trong `app/`.
+Bản mã nguồn GENoS Studio 1.4.2 được chủ repository chỉnh sửa, có bộ mở dành cho Windows 10/11 x64. Mã nguồn ứng dụng nằm trong `app/`.
+
+Bản 1.4.2 được lấy từ máy đang chạy GENoS Studio ngày 01/12/2026, gồm giao diện mới, Bàn dựng, Sửa nhanh bằng máy và Đạo diễn kênh. Bản GitHub giữ các sửa chọn tệp, xử lý lỗi Claude và hỗ trợ môi trường Python đã chọn. Xem đầy đủ thay đổi trong `app/THAY-DOI.md`.
 
 ## Tải và chạy
 
@@ -34,7 +36,13 @@ Python **3.12.10** là bản cuối có bộ cài Windows trên python.org, cũ 
 
 ## Cập nhật mã
 
-Đóng công việc đang chạy rồi bấm đúp `update.bat`. Bộ cập nhật dừng đúng bản Studio của thư mục này và lấy commit mới bằng `git pull --ff-only`; các tệp dữ liệu được Git bỏ qua vẫn ở trên máy.
+Đóng công việc đang chạy rồi bấm đúp `update.bat`, hoặc chạy lệnh dưới đây trong thư mục `Studio-edit`:
+
+```powershell
+.\update.bat
+```
+
+Bộ cập nhật dừng đúng bản Studio của thư mục này, lấy commit mới bằng `git pull --ff-only`, thiết lập thư viện mới khi cần và mở lại Studio. Các tệp dữ liệu được Git bỏ qua vẫn ở trên máy. Lần nâng lên 1.4.2 có thể cần Internet để cài thêm thư viện.
 
 Có thể làm thủ công bằng `stop.bat`, sau đó chạy:
 
@@ -63,4 +71,4 @@ Nếu chuyển thư mục và phiên Claude cũ không còn, Studio tự mở ph
 
 Các dữ liệu và môi trường cục bộ được bỏ qua trong `.gitignore`. Không commit khóa API, tệp `.env`, tệp `.ban-quyen.json`, nội dung đăng nhập Claude hay GitHub.
 
-Đây là bản tùy chỉnh của chủ repository, không phải toàn bộ gói nguyên bản được nhà phát hành ký. `app/TEP-GOI.json` được giữ để đối chiếu nguồn gốc; `app/LOCAL-CHANGES.json` ghi nhận những thay đổi ban đầu. Việc mở được giao diện không thay thế cho thử dựng một video hoàn chỉnh trên cấu hình máy đích.
+Đây là bản tùy chỉnh của chủ repository, không phải toàn bộ gói nguyên bản được nhà phát hành ký. `app/TEP-GOI.json` được giữ để đối chiếu nguồn gốc; `app/LOCAL-CHANGES.json` ghi nhận khác biệt với bản 1.4.2 đã nhập. Hồ sơ kênh, lịch sử chat, cấu hình và tệp kích hoạt của máy nguồn không được đưa vào repository. Việc mở được giao diện không thay thế cho thử dựng một video hoàn chỉnh trên cấu hình máy đích.

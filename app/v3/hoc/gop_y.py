@@ -12,6 +12,10 @@ Bộ chuyển: Claude CLI KHÔNG tương tác (`claude -p`, chỉ dùng cờ có
 
 API: gop_y(ho_so, cau, dung_ai=True, ghi=True) -> {"quyet_dinh": dict|None, "diff", "tom_tat", "nguon", "loi_schema", "loi_quyet_dinh", "lich_su"}
      ap_diff(spec, diff) -> spec mới · hoan_tac(ho_so) -> {...} · lich_su(ho_so) -> [...]
+1.2.23 (E-05): kênh CHƯA có quyết định → không lấy mẫu của người bán làm nền; chỉ ghi góp ý vào <hồ sơ>/gop-y.json (cho_quyet_dinh)
+để AI viết trọn quyết định kênh ở việc dựng kế tiếp (nguon "ghi_lai").
+1.2.23 (J-15): mỗi góp ý đã đổi gì (quyết định kênh / Style Spec / bài học đang bật) đều có một bản lịch sử style-spec-lich-su/<giờ>.json
+ghi bản TRƯỚC + SAU của từng thứ; hoan_tac khôi phục đủ cả ba.
 Dạng diff: [{"op": "dat"|"xoa"|"them_vao"|"bo_khoi"|"nhan", "duong": "type_scale.phu_de.co" | "layout.anchors[vai=phu_de].y" | "motion_vocab.vao[0].dai",
             "gia_tri": ..., "ly_do": "..."}]   (nhan = nhân số hiện có với gia_tri)
 """
@@ -218,6 +222,37 @@ def doc_spec(ho_so):
     return C.doc_json(_p_spec(ho_so)) or {}
 
 
+GOP_Y_GIU = 50                    # số góp ý giữ trong <hồ sơ>/gop-y.json (kỹ thuật — chống tệp phình)
+
+
+def _p_gy(ho_so):
+    return os.path.join(C.duong("ho_so"), ho_so, "gop-y.json")
+
+
+def ghi_gop_y_cho(ho_so, cau):
+    """1.2.23 (E-05): ghi góp ý của kênh CHƯA có quyết định vào <hồ sơ>/gop-y.json (mảng {luc, ts, cau, cho_quyet_dinh}) → tóm tắt
+    việc kế tiếp in cho AI viết quyết định kênh (doc/tom_tat._gop_y_cho). Tệp hỏng (không phải mảng) → giữ lại bản .hong-<giờ>, ghi mảng mới
+    (không nuốt im: ghi chú vào mục). → đường tệp."""
+    p = _p_gy(ho_so)
+    ds = C.doc_json(p, None)
+    ghi_chu = None
+    if ds is None and os.path.exists(p) or (ds is not None and not isinstance(ds, list)):
+        bk = p + ".hong-" + time.strftime("%Y%m%d-%H%M%S")
+        try:
+            os.replace(p, bk)
+            ghi_chu = f"gop-y.json cũ hỏng → giữ ở {os.path.basename(bk)}"
+        except OSError as ex:
+            ghi_chu = f"gop-y.json cũ hỏng, không đổi tên được ({ex}) → ghi đè"
+        ds = []
+    ds = [x for x in (ds or []) if isinstance(x, (dict, str))]
+    muc = {"luc": time.strftime("%Y-%m-%d %H:%M:%S"), "ts": round(time.time(), 3), "cau": str(cau)[:600], "cho_quyet_dinh": True}
+    if ghi_chu:
+        muc["ghi_chu"] = ghi_chu
+    ds.append(muc)
+    C.ghi_json(p, ds[-GOP_Y_GIU:])
+    return p
+
+
 def gop_y(ho_so, cau, dung_ai=True, ghi=True, log=print):
     from hoc import kiem_spec as K
     from ai import hop_dong as H
@@ -233,10 +268,17 @@ def gop_y(ho_so, cau, dung_ai=True, ghi=True, log=print):
         except Exception:
             qd_cu = None
     if qd_cu is None:
-        qd_cu = H.mau_quyet_dinh()
-        qd_nguon_cu = "mau"
-    else:
-        qd_nguon_cu = qd_cu.get("_nguon") or "ho_so"
+        # 1.2.23 (E-05): kênh CHƯA có quyết định (và không chọn gói phong cách) → KHÔNG lấy quyet-dinh.mau.json làm nền (trước: AI chỉ sửa
+        # cỡ chữ trên bản mẫu rồi lưu → kênh khách mang nguyên màu/font của người bán). Chỉ GHI góp ý vào hồ sơ (gop-y.json, chờ quyết định);
+        # việc dựng kế tiếp đi luồng «KÊNH CHƯA CÓ QUYẾT ĐỊNH»: AI viết trọn quyết định kênh từ video + yêu cầu + góp ý này (tóm tắt in ra).
+        ra = {"quyet_dinh": None, "diff": [], "nguon": "ghi_lai", "cho_quyet_dinh": True, "loi_ai": None,
+              "tom_tat": ("Kênh chưa có quyết định thẩm mỹ" + (" hợp lệ" if loi_qd_cu else "") + " — đã ghi góp ý vào hồ sơ; "
+                          "ở video kế tiếp AI viết quyết định kênh đầy đủ theo video + góp ý này (không dựa vào mẫu nào).")}
+        if ghi:
+            ra["tep_gop_y"] = ghi_gop_y_cho(ho_so, cau)
+        else:
+            ra["tom_tat"] += " (chế độ thử: chưa ghi)"
+        return ra
     kq, nguon, loi_ai = None, None, None
     if dung_ai:
         kq, loi_ai = _goi_claude(PROMPT.format(cau=cau, quyet_dinh=json.dumps({k: v for k, v in qd_cu.items() if not k.startswith("_")}, ensure_ascii=False, indent=1),
@@ -252,6 +294,8 @@ def gop_y(ho_so, cau, dung_ai=True, ghi=True, log=print):
     ra = {"quyet_dinh": None, "diff": kq.get("diff") or [], "tom_tat": kq.get("tom_tat") or "", "nguon": nguon, "loi_ap": [], "loi_schema": [],
           "loi_quyet_dinh": [], "usd": kq.get("_usd"), "loi_ai": loi_ai}
     qd_moi = kq.get("quyet_dinh") if isinstance(kq.get("quyet_dinh"), dict) else None
+    co_tep_qd, qd_tep_truoc = _qd_tep(ho_so)              # J-15: bản quyết định TRƯỚC góp ý (để hoàn tác được)
+    qd_doi = False
     if qd_moi is not None:
         loi_qd = H.kiem_quyet_dinh(qd_moi)
         if loi_qd:
@@ -262,42 +306,48 @@ def gop_y(ho_so, cau, dung_ai=True, ghi=True, log=print):
             ra["quyet_dinh"] = qd_moi
             if ghi:
                 ra["tep_quyet_dinh"] = H.luu_quyet_dinh(ho_so, qd_moi, nguon="gop_y", ly_do_luu=f"góp ý: {str(cau)[:120]}")
-    if not ra["diff"]:
+                _, qd_tep_sau = _qd_tep(ho_so)
+                qd_doi = (not co_tep_qd and qd_tep_sau is not None) or _nd(qd_tep_truoc) != _nd(qd_tep_sau)
+    moi = None
+    if ra["diff"]:
+        moi, loi_ap = ap_diff(spec, ra["diff"])
+        truoc_loi = set(K.kiem(spec)) if spec else set()
+        loi_moi = [l for l in K.kiem(moi) if l not in truoc_loi and not (not spec and "thiếu" in l)]
+        ra["loi_ap"], ra["loi_schema"] = loi_ap, loi_moi
+        if loi_moi:
+            ra["tom_tat"] += " (diff Style Spec CHƯA LƯU: sai schema)"
+            moi = None
+    if not ghi or (moi is None and not qd_doi):
         return ra
-    moi, loi_ap = ap_diff(spec, ra["diff"])
-    truoc_loi = set(K.kiem(spec)) if spec else set()
-    loi_moi = [l for l in K.kiem(moi) if l not in truoc_loi and not (not spec and "thiếu" in l)]
-    ra["loi_ap"], ra["loi_schema"] = loi_ap, loi_moi
-    if loi_moi:
-        ra["tom_tat"] += " (diff Style Spec CHƯA LƯU: sai schema)"
-        return ra
-    if ghi:
-        os.makedirs(_p_ls(ho_so), exist_ok=True)
-        ten = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
-        p_ls = os.path.join(_p_ls(ho_so), ten + ".json")
-        i = 1
-        while os.path.exists(p_ls):
-            p_ls = os.path.join(_p_ls(ho_so), f"{ten}{chr(96 + i)}.json"); i += 1
-        C.ghi_json(p_ls, {"luc": time.strftime("%Y-%m-%d %H:%M:%S"), "cau": cau, "tom_tat": ra["tom_tat"], "diff": ra["diff"], "nguon": nguon,
-                          "truoc": spec, "sau": moi, "da_hoan_tac": False})
+    # 1.2.23 (J-15): MỌI góp ý đã đổi gì đó đều có bản lịch sử — Style Spec (truoc/sau), quyết định kênh (quyet_dinh.truoc/sau) và
+    # các bài học đã sửa (bai_hoc[].truoc/sau) — để hoan_tac khôi phục đủ cả ba (trước: chỉ Style Spec; góp ý chỉ đổi quyết định → không có lịch sử).
+    muc = {"luc": time.strftime("%Y-%m-%d %H:%M:%S"), "cau": cau, "tom_tat": ra["tom_tat"], "diff": ra["diff"], "nguon": nguon, "da_hoan_tac": False}
+    if qd_doi:
+        muc["quyet_dinh"] = {"co_tep_truoc": co_tep_qd, "truoc": qd_tep_truoc, "sau": _qd_tep(ho_so)[1]}
+    sua_bai = []
+    if moi is not None:
+        muc["truoc"], muc["sau"] = spec, moi
         C.ghi_json(_p_spec(ho_so), moi)
-        ra["lich_su"] = p_ls
         # 1.2.20: bài học đang BẬT là spec máy dựng ưu tiên (cong_thuc.py) → góp ý phải sửa cả vào đó, không thì "đã chỉnh" mà video không đổi
-        sua_bai = []
         for pb in sorted(glob.glob(os.path.join(C.duong("ho_so"), ho_so, "hoc", "*.json"))):
             b = C.doc_json(pb, {}) or {}
             if b.get("bat", True) and isinstance(b.get("style_spec"), dict):
                 sb, _ = ap_diff(b["style_spec"], ra["diff"])
                 if not [l for l in K.kiem(sb) if l not in set(K.kiem(b["style_spec"]))]:
+                    sua_bai.append({"tep": os.path.basename(pb), "truoc": copy.deepcopy(b["style_spec"]), "sau": sb})
                     b["style_spec"] = sb; b.setdefault("gop_y_da_ap", []).append({"luc": time.strftime("%Y-%m-%d %H:%M"), "cau": cau})
-                    mt = os.path.getmtime(pb); C.ghi_json(pb, b)
-                    try:
-                        os.utime(pb, (mt, mt))            # không đổi mtime: thứ tự "bài mới nhất" giữ nguyên
-                    except OSError:
-                        pass
-                    sua_bai.append(os.path.basename(pb))
+                    _ghi_giu_mtime(pb, b)
         if sua_bai:
-            ra["bai_hoc_da_sua"] = sua_bai
+            muc["bai_hoc"] = sua_bai
+            ra["bai_hoc_da_sua"] = [x["tep"] for x in sua_bai]
+    os.makedirs(_p_ls(ho_so), exist_ok=True)
+    ten = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
+    p_ls = os.path.join(_p_ls(ho_so), ten + ".json")
+    i = 1
+    while os.path.exists(p_ls):
+        p_ls = os.path.join(_p_ls(ho_so), f"{ten}{chr(96 + i)}.json"); i += 1
+    C.ghi_json(p_ls, muc)
+    ra["lich_su"] = p_ls
     return ra
 
 
@@ -309,20 +359,108 @@ def lich_su(ho_so):
     return ra
 
 
+def _nd(qd):
+    """phần NỘI DUNG của quyết định kênh để so: bỏ khoá máy `_…` và `phien` (máy tự đánh phiên khi lưu)"""
+    return {k: v for k, v in qd.items() if not str(k).startswith("_") and k != "phien"} if isinstance(qd, dict) else qd
+
+
+def _qd_tep(ho_so):
+    """→ (có tệp quyet-dinh.json không, nội dung dict | None)"""
+    from ai import hop_dong as H
+    p = H.duong_quyet_dinh(ho_so)
+    if not os.path.isfile(p):
+        return False, None
+    j = C.doc_json(p)
+    return True, (j if isinstance(j, dict) else None)
+
+
+def _ghi_giu_mtime(pb, b):
+    """ghi bài học mà không đổi mtime: thứ tự "bài mới nhất" giữ nguyên"""
+    mt = os.path.getmtime(pb)
+    C.ghi_json(pb, b)
+    try:
+        os.utime(pb, (mt, mt))
+    except OSError as ex:
+        C.log(None, f"góp ý: không giữ được giờ sửa của {os.path.basename(pb)} ({ex}) — thứ tự bài học có thể đổi")
+
+
+def _go_quyet_dinh(ho_so, ly_do):
+    """kênh TRƯỚC góp ý chưa có quyet-dinh.json → hoàn tác = cất tệp hiện tại vào quyet-dinh-lich-su/ (không xoá, khôi phục tay được)"""
+    from ai import hop_dong as H
+    p = H.duong_quyet_dinh(ho_so)
+    ls = os.path.join(C.duong("ho_so"), ho_so, "quyet-dinh-lich-su")
+    os.makedirs(ls, exist_ok=True)
+    dich = os.path.join(ls, time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}-hoan-tac.json")
+    khoa = getattr(H, "_KhoaHoSo", None)
+    if khoa:
+        with khoa(ho_so):
+            if os.path.isfile(p):
+                C.ghi_json(dich, {"luc": time.strftime("%Y-%m-%d %H:%M:%S"), "nguon": "hoan_tac_gop_y", "ly_do_luu": ly_do, "quyet_dinh": C.doc_json(p)})
+                os.remove(p)
+    elif os.path.isfile(p):
+        C.ghi_json(dich, {"luc": time.strftime("%Y-%m-%d %H:%M:%S"), "nguon": "hoan_tac_gop_y", "ly_do_luu": ly_do, "quyet_dinh": C.doc_json(p)})
+        os.remove(p)
+
+
 def hoan_tac(ho_so, ep=False):
-    """khôi phục spec TRƯỚC lần góp ý gần nhất chưa hoàn tác. Nếu spec đã bị sửa nơi khác sau đó → từ chối (ep=True để vẫn làm)."""
+    """khôi phục MỌI thứ lần góp ý gần nhất (chưa hoàn tác) đã đổi: Style Spec, quyết định kênh, các bài học đã sửa (1.2.23, J-15).
+    Thứ nào đã bị sửa nơi khác sau lần góp ý đó (học lại / sửa tay / góp ý khác) → từ chối cả lần, nói rõ thứ nào (ep=True để vẫn làm)."""
+    from ai import hop_dong as H
     ds = [x for x in lich_su(ho_so) if not x["da_hoan_tac"]]
     if not ds:
         return {"ok": False, "tom_tat": "Không còn góp ý nào để hoàn tác."}
     p = ds[-1]["tep"]
-    j = C.doc_json(p)
-    hien = doc_spec(ho_so)
-    if C.bam(hien) != C.bam(j.get("sau") or {}) and not ep:
-        return {"ok": False, "tom_tat": "Spec đã đổi sau lần góp ý này (học lại/sửa tay) — không hoàn tác tự động (dùng ep=True)."}
-    C.ghi_json(_p_spec(ho_so), j.get("truoc") or {})
+    j = C.doc_json(p) or {}
+    co_spec = "truoc" in j or "sau" in j                   # bản lịch sử cũ (≤ 1.2.22) luôn có truoc/sau; bản mới chỉ có khi Style Spec đổi
+    qd = j.get("quyet_dinh") if isinstance(j.get("quyet_dinh"), dict) else None
+    bai = [b for b in j.get("bai_hoc") or [] if isinstance(b, dict) and b.get("tep")]
+    d_hoc = os.path.join(C.duong("ho_so"), ho_so, "hoc")
+    da_doi, mat_bai = [], []
+    if co_spec and C.bam(doc_spec(ho_so)) != C.bam(j.get("sau") or {}):
+        da_doi.append("Style Spec")
+    if qd is not None and _nd(_qd_tep(ho_so)[1]) != _nd(qd.get("sau")):
+        da_doi.append("quyết định kênh")
+    for b in bai:
+        bj = C.doc_json(os.path.join(d_hoc, b["tep"]))
+        if not isinstance(bj, dict):
+            mat_bai.append(b["tep"])
+        elif C.bam(bj.get("style_spec") or {}) != C.bam(b.get("sau") or {}):
+            da_doi.append(f"bài học {b['tep']}")
+    if da_doi and not ep:
+        return {"ok": False, "tom_tat": f"{', '.join(da_doi)} đã đổi sau lần góp ý này (học lại / sửa tay / góp ý khác) — không hoàn tác tự động "
+                                        "(dùng ep=True để vẫn khôi phục bản trước góp ý)."}
+    xong = []
+    if co_spec:
+        C.ghi_json(_p_spec(ho_so), j.get("truoc") or {})
+        xong.append("Style Spec")
+    if qd is not None:
+        ly_do = f"hoàn tác góp ý: {str(j.get('cau') or '')[:100]}"
+        if qd.get("co_tep_truoc") and isinstance(qd.get("truoc"), dict):
+            H.luu_quyet_dinh(ho_so, {k: v for k, v in qd["truoc"].items() if not str(k).startswith("_")}, nguon="hoan_tac_gop_y", ly_do_luu=ly_do)
+            xong.append("quyết định kênh")
+        elif not qd.get("co_tep_truoc"):
+            _go_quyet_dinh(ho_so, ly_do)
+            xong.append("quyết định kênh (về lúc kênh chưa có quyet-dinh.json; bản góp ý cất trong quyet-dinh-lich-su/)")
+        else:
+            xong.append("quyết định kênh KHÔNG khôi phục được (bản trước góp ý hỏng/không đọc được) — sửa tay quyet-dinh.json")
+    n_bai = 0
+    for b in bai:
+        if b["tep"] in mat_bai:
+            continue
+        pb = os.path.join(d_hoc, b["tep"])
+        bj = C.doc_json(pb) or {}
+        bj["style_spec"] = b.get("truoc") or {}
+        bj.setdefault("gop_y_da_hoan_tac", []).append({"luc": time.strftime("%Y-%m-%d %H:%M"), "cau": j.get("cau")})
+        _ghi_giu_mtime(pb, bj)
+        n_bai += 1
+    if n_bai:
+        xong.append(f"{n_bai} bài học")
+    if mat_bai:
+        xong.append(f"bỏ qua {len(mat_bai)} bài học đã bị xoá ({', '.join(mat_bai)})")
     j["da_hoan_tac"] = True; j["hoan_tac_luc"] = time.strftime("%Y-%m-%d %H:%M:%S")
     C.ghi_json(p, j)
-    return {"ok": True, "tom_tat": f"Đã hoàn tác: {j.get('tom_tat') or j.get('cau')}", "tep": p}
+    return {"ok": True, "tom_tat": f"Đã hoàn tác: {j.get('tom_tat') or j.get('cau')} — khôi phục {'; '.join(xong) or 'không có gì'}",
+            "tep": p, "khoi_phuc": xong}
 
 
 if __name__ == "__main__":

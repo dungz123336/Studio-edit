@@ -3,12 +3,12 @@
 Đây là lựa chọn CỦA NGƯỜI DÙNG nên gói được mang gu; luật cứng/khoá màu-font của hồ sơ vẫn thắng (điều phối gộp).
 
     from phong_cach import ap
-    ap.ds()                       # [{id, ten, lenh, mo_ta, hop_voi, minh_hoa (đường dẫn tuyệt đối)}]
     ap.spec_cho("review")         # dict Style Spec (đúng nao/style_spec.schema.json) — nhận id hoặc lệnh "/danhgia"
     ap.quyet_dinh_cho("review")   # dict quyet_dinh của gói (khuôn ai/hop_dong) — mặc định kênh khi hồ sơ chưa có quyet-dinh.json
     ap.tim("/Đánh-giá")           # → "review" | None
-    ap.goi_y("review tai nghe")   # → [(id, điểm)] top 3 theo từ khoá
-    python v3/phong_cach/ap.py ds | xem /review | goi-y "câu yêu cầu" | kiem
+    python v3/phong_cach/ap.py xem /review
+1.2.23 (I-28): gỡ ds()/goi_y()/kiem() + lệnh ds/goi-y/kiem (không ai gọi; Studio đọc danh sách gói ở studio/du_lieu.phong_cach_nhanh);
+công cụ sinh dữ liệu gói của người bán đã gỡ ở đợt 1.
 """
 import os, sys, json, glob, re, unicodedata
 
@@ -79,59 +79,10 @@ def quyet_dinh_cho(goi_id):
     return q
 
 
-def ds():
-    ra = []
-    for gid, g in _nap().items():
-        ra.append({"id": gid, "ten": g.get("ten"), "lenh": g.get("lenh") or [], "mo_ta": g.get("mo_ta"), "hop_voi": g.get("hop_voi") or [],
-                   "minh_hoa": os.path.join(DAY, g["minh_hoa"]) if g.get("minh_hoa") and os.path.isfile(os.path.join(DAY, g["minh_hoa"])) else None})
-    return ra
-
-
-def goi_y(cau, n=3):
-    """câu yêu cầu tự do → [(id, điểm)] theo từ khoá/hợp với (không dấu)"""
-    c = " " + re.sub(r"\s+", " ", unicodedata.normalize("NFD", (cau or "").lower())) + " "
-    c = "".join(x for x in c if unicodedata.category(x) != "Mn").replace("đ", "d")
-    diem = []
-    for gid, g in _nap().items():
-        d = 0.0
-        for t in (g.get("tu_khoa") or []) + (g.get("hop_voi") or []):
-            t2 = "".join(x for x in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(x) != "Mn").replace("đ", "d")
-            if t2 and t2 in c:
-                d += 1.0 + 0.2 * len(t2.split())
-        if any(_chuan(l) in _chuan(cau) for l in g.get("lenh") or []):
-            d += 5
-        if d > 0:
-            diem.append((gid, round(d, 2)))
-    diem.sort(key=lambda r: -r[1])
-    return diem[:n]
-
-
-def kiem():
-    """→ {id: [lỗi spec] + [lỗi quyết định]} (quyết định kiểm bằng ai/hop_dong)"""
-    from hoc import kiem_spec as K
-    from ai import hop_dong as H
-    ra = {}
-    for gid, g in _nap().items():
-        l = list(K.kiem(g["spec"]))
-        if not isinstance(g.get("quyet_dinh"), dict):
-            l.append("thiếu quyet_dinh")
-        else:
-            l += [f"{x['duong']}: {x['goi_y']}" for x in H.kiem_quyet_dinh(g["quyet_dinh"])]
-        ra[gid] = l
-    return ra
-
-
 if __name__ == "__main__":
-    a = sys.argv[1:] or ["ds"]
-    if a[0] == "ds":
-        for g in ds():
-            print(f"{g['id']:<11} {' '.join(g['lenh']):<44} {g['ten']}")
-    elif a[0] == "xem":
+    a = sys.argv[1:]
+    if len(a) == 2 and a[0] == "xem":
         print(json.dumps(goi(a[1]), ensure_ascii=False, indent=1))
-    elif a[0] == "goi-y":
-        print(goi_y(" ".join(a[1:])))
-    elif a[0] == "kiem":
-        k = kiem()
-        for gid, l in k.items():
-            print(("✓ " if not l else "✗ ") + gid + ("" if not l else " " + "; ".join(l)))
-        print(f"{sum(1 for l in k.values() if not l)}/{len(k)} hợp lệ")
+    else:
+        print("dùng: python v3/phong_cach/ap.py xem <id hoặc /lệnh>")
+        sys.exit(2)

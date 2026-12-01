@@ -2,14 +2,15 @@
 """Text engine bằng skia-python (skia.textlayout = SkParagraph + HarfBuzz): kerning thật, variable font (wght),
 nhiều viền, nhiều bóng, gradient, nền pill, tách từ/ký tự với trạng thái riêng. Trả numpy RGBA thẳng (un-premultiplied).
 
-Cách làm: xếp dòng tự làm (ngắt ở khoảng trắng, tránh mồ côi), MỖI TỪ (hoặc ký tự) là một Paragraph riêng → hộp
+Cách làm: xếp dòng tự làm (ngắt tham lam ở khoảng trắng; chống mồ côi chỉ khi kieu_dang.chong_mo_coi), MỖI TỪ (hoặc ký tự) là một Paragraph riêng → hộp
 chính xác từng phần, kerning trong từ giữ nguyên. Mỗi phần vẽ 1 lần thành sprite premultiplied (bóng → viền dày→mỏng → fill)
 rồi ghép với trạng thái riêng (opacity/scale/x/y). Supersampling 2× khi cỡ < 40 px.
 
 kieu_dang (kd) các trường: font (đường dẫn .ttf/.otf hoặc vai tieu_de|phu_de|nhan|than|script), co (px), dam (100..900),
 mau (#hex), hoa (bool), gian (em, vd -0.02), dong (hệ số dòng, vd 1.1), can (trai|giua|phai), rong_max (0..1 của W hoặc px>1),
 vien [{"w","mau"}], bong [{"x","y","mo","mau"}], nen {"mau","dem":[x,y],"bo","vien":{"w","mau"}}, gradient {"mau":[...],"goc":deg,"diem":[0..1]},
-mau_noi (màu từ đang nói — karaoke), nghieng (độ, skew).
+mau_noi (màu từ đang nói — karaoke), nghieng (độ, skew), chong_mo_coi (bool — kéo từ xuống dòng cuối khi dòng đó chỉ 1 từ).
+Màu: mã hex / rgb() / [r,g,b,a]; thiếu hoặc sai khi cần vẽ → ThieuTruong (máy không tự chọn màu).
 """
 import math, os, re, threading, unicodedata, weakref
 from collections import OrderedDict
@@ -251,31 +252,96 @@ def _typeface(path, dam):
 
 
 # ---------------------------------------------------------------- màu ----
-_TEN_MAU = {"trang": "#ffffff", "den": "#000000", "white": "#ffffff", "black": "#000000", "do": "#ff3b30", "vang": "#ffd200", "xanh": "#22d3ee"}
+# G-18 (1.2.23): chỉ còn tên của hai màu tuyệt đối (trắng/đen). "do"/"vang"/"xanh" → #ff3b30/#ffd200/#22d3ee là GU của máy → gỡ;
+# AI/kênh ghi mã hex. Màu không đọc được: mau() vẫn trả mac_dinh cho người gọi cũ nhưng GHI LẠI (MAU_SAI + nhật ký), còn đường
+# vẽ chữ (_kd) báo ThieuTruong cho AI thay vì vẽ trắng im lặng.
+_TEN_MAU = {"trang": "#ffffff", "den": "#000000", "white": "#ffffff", "black": "#000000"}
+MAU_SAI = {}             # chuỗi màu không đọc được → số lần gặp (≤ 200 mục) — kiểm lại được, không nuốt im lặng
 
 
-def mau(s, mac_dinh=(255, 255, 255, 255)):
-    """'#rgb' '#rgba' '#rrggbb' '#rrggbbaa' | [r,g,b(,a)] → (r,g,b,a) 0..255"""
-    if s is None:
-        return mac_dinh
+def _doc_mau(s):
+    """'#rgb' '#rgba' '#rrggbb' '#rrggbbaa' | 'rgb(a)(…)' | [r,g,b(,a)] | tên trắng/đen → (r,g,b,a) 0..255; không đọc được → ValueError"""
     if isinstance(s, (list, tuple)):
         v = [int(x) for x in s]
+        if len(v) < 3:
+            raise ValueError("màu dạng mảng cần ≥ 3 số")
         return (v[0], v[1], v[2], v[3] if len(v) > 3 else 255)
     s = _TEN_MAU.get(str(s).strip().lower(), str(s).strip())
     m = re.match(r"rgba?\(([^)]*)\)", s)
     if m:
         v = [float(x) for x in m.group(1).split(",")]
+        if len(v) < 3:
+            raise ValueError("rgb() cần ≥ 3 số")
         a = v[3] if len(v) > 3 else 1.0
         return (int(v[0]), int(v[1]), int(v[2]), int(round(a * 255 if a <= 1 else a)))
-    s = s.lstrip("#")
-    if len(s) in (3, 4):
-        s = "".join(c * 2 for c in s)
-    if len(s) == 6:
-        s += "ff"
+    h = s[1:] if s.startswith("#") else s
+    if len(h) in (3, 4):
+        h = "".join(c * 2 for c in h)
+    if len(h) == 6:
+        h += "ff"
+    if len(h) != 8 or not re.fullmatch(r"[0-9a-fA-F]{8}", h):
+        raise ValueError("không phải mã hex")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), int(h[6:8], 16))
+
+
+def mau_hop_le(s):
+    """màu đọc được? (None = không có, coi như hợp lệ để người gọi tự xử chuyện thiếu)"""
+    if s is None:
+        return True
     try:
-        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16), int(s[6:8], 16))
-    except Exception:
+        _doc_mau(s)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def mau(s, mac_dinh=(255, 255, 255, 255)):
+    """'#rgb' '#rgba' '#rrggbb' '#rrggbbaa' | [r,g,b(,a)] → (r,g,b,a) 0..255. None → mac_dinh. Không đọc được → mac_dinh và ghi MAU_SAI +
+    nhật ký (G-18: trước trả trắng im lặng)."""
+    if s is None:
         return mac_dinh
+    try:
+        return _doc_mau(s)
+    except (TypeError, ValueError) as ex:
+        k = str(s)[:60]
+        if k not in MAU_SAI and len(MAU_SAI) < 200:
+            chung.log(None, f"chữ: màu {k!r} không đọc được ({ex}) → tạm dùng {mac_dinh}; ghi mã hex #RRGGBB/#RRGGBBAA")
+        if k in MAU_SAI or len(MAU_SAI) < 200:
+            MAU_SAI[k] = MAU_SAI.get(k, 0) + 1
+        return mac_dinh
+
+
+def _can_mau(gia, duong):
+    """màu bắt buộc khi VẼ: thiếu/sai → ThieuTruong(duong) cho AI (không còn #000/#000000cc/#ffffff/#fff/#0008 của máy)"""
+    if gia is None:
+        raise ThieuTruong(duong, "thiếu màu — ghi mã hex #RRGGBB/#RRGGBBAA (quyết định kênh hoặc công thức)")
+    if not mau_hop_le(gia):
+        raise ThieuTruong(duong, f"màu {str(gia)[:40]!r} không đọc được — ghi mã hex #RRGGBB/#RRGGBBAA")
+    return gia
+
+
+def _cac_mau_kd(kd):
+    """(đường, giá trị) mọi màu khai trong kieu_dang — để _kd kiểm cú pháp trước khi đo/vẽ"""
+    yield "mau", kd.get("mau")
+    yield "mau_noi", kd.get("mau_noi")
+    for i, v in enumerate(kd.get("vien") or []):
+        if isinstance(v, dict):
+            yield f"vien[{i}].mau", v.get("mau")
+    for i, b in enumerate(kd.get("bong") or []):
+        if isinstance(b, dict):
+            yield f"bong[{i}].mau", b.get("mau")
+    gr = kd.get("gradient")
+    if isinstance(gr, dict):
+        for i, m in enumerate(gr.get("mau") or []):
+            yield f"gradient.mau[{i}]", m
+    nen = kd.get("nen")
+    if isinstance(nen, dict):
+        yield "nen.mau", nen.get("mau")
+        if isinstance(nen.get("vien"), dict):
+            yield "nen.vien.mau", nen["vien"].get("mau")
+        for i, b in enumerate(nen.get("bong") or []):
+            if isinstance(b, dict):
+                yield f"nen.bong[{i}].mau", b.get("mau")
 
 
 def mau_skia(s, alpha_nhan=1.0):
@@ -297,6 +363,9 @@ def _kd(kd, W=1080):
     kd["gian_px"] = float(kd.get("gian", 0) or 0) * kd["co"]
     kd["can"] = kd["can"]
     kd["_font"] = giai_font(kd.get("font"))
+    for duong, gia in _cac_mau_kd(kd):                       # G-18: màu sai cú pháp ('gold', '#ggg') → báo AI, không vẽ trắng im lặng
+        if gia is not None and not mau_hop_le(gia):
+            raise ThieuTruong("kieu_dang." + duong, f"màu {str(gia)[:40]!r} không đọc được — ghi mã hex #RRGGBB/#RRGGBBAA")
     kd["vien"] = [v for v in (kd.get("vien") or []) if v and float(v.get("w", 0)) > 0]
     kd["bong"] = [b for b in (kd.get("bong") or []) if b]
     rm = kd.get("rong_max")
@@ -381,7 +450,9 @@ _DAU_NOI = {"·", "•", "-", "–", "—", "|", "/", "+", "&", "→"}
 
 
 def _bo_dau_dau_cuoi(dong):
-    """dấu ngăn cách ("·", "|", "-"…) rơi vào đầu/cuối dòng sau khi ngắt → bỏ (dòng chỉ còn dấu thì giữ)"""
+    """dấu ngăn cách ("·", "|", "-"…) rơi vào đầu/cuối dòng sau khi ngắt → bỏ (dòng chỉ còn dấu thì giữ).
+    Mỗi phần tử dòng là (chữ, rộng, chỉ số gốc): G-17 — chỉ số gốc (thứ tự trong text.split()) đi theo chữ còn lại, nên bỏ dấu ở mép
+    KHÔNG làm lệch chỉ số karaoke/hiện dần của các từ sau."""
     ra = []
     for d in dong:
         while len(d) > 1 and d[0][0] in _DAU_NOI:
@@ -412,7 +483,8 @@ def _noi_dong(cac_dong, kd, cao_dong):
 
 # ---------------------------------------------------------------- bố cục ----
 def bo_cuc(text, kieu_dang, rong_max_px=None, W=1080):
-    """xếp dòng → {"w","h","cao_dong","base","dong":[{"y","w","x","tu":[...]}],"tu":[{"txt","x","y","w","h","i","dong"}],"kd"}"""
+    """xếp dòng → {"w","h","cao_dong","base","dong":[{"y","w","x","tu":[...]}],"tu":[{"txt","x","y","w","h","i","dong","moc"}],"kd"}.
+    "i" = thứ tự phần đang hiện (phan_tt/u_phan), "moc" = chỉ số chữ trong text.split() trước khi bỏ dấu mép dòng (karaoke noi/an_sau)."""
     kd = kieu_dang if "_font" in (kieu_dang or {}) else _kd(kieu_dang, W)
     if rong_max_px is None:
         rong_max_px = kd.get("rong_max_px")
@@ -424,36 +496,39 @@ def bo_cuc(text, kieu_dang, rong_max_px=None, W=1080):
         kd, cao_dong, base = _noi_dong(text, kd, cao_dong)     # nhiều dòng → không cho dấu dòng dưới chạm chân dòng trên
     cach = _rong_cach(kd)
     dong = []
+    k_goc = 0                                                  # G-17: chỉ số chữ trong text.split() (= mốc lời karaoke), xuyên các "\n"
     for doan in text.split("\n"):
         tus = [t for t in doan.split() if t]
         if not tus:
             dong.append([])
             continue
         ws = [_do(t, kd)[0] for t in tus]
+        ks = list(range(k_goc, k_goc + len(tus))); k_goc += len(tus)
         if not rong_max_px or rong_max_px <= 0:
-            dong.append(list(zip(tus, ws)))
+            dong.append(list(zip(tus, ws, ks)))
             continue
         # ngắt tham lam theo khoảng trắng
         cac = []; hien = []; rong_hien = 0.0
-        for t, w in zip(tus, ws):
+        for t, w, k in zip(tus, ws, ks):
             them = w if not hien else cach + w
             if hien and rong_hien + them > rong_max_px:
-                cac.append(hien); hien = [(t, w)]; rong_hien = w
+                cac.append(hien); hien = [(t, w, k)]; rong_hien = w
             else:
-                hien.append((t, w)); rong_hien += them
+                hien.append((t, w, k)); rong_hien += them
         if hien:
             cac.append(hien)
-        # chống mồ côi: dòng cuối 1 từ mà dòng trước ≥ 3 từ → kéo từ cuối dòng trước xuống (nếu vẫn vừa)
-        if len(cac) >= 2 and len(cac[-1]) == 1 and len(cac[-2]) >= 3:
+        # chống mồ côi: dòng cuối 1 từ mà dòng trước ≥ 3 từ → kéo từ cuối dòng trước xuống (nếu vẫn vừa). G-18 (1.2.23): đây là GU ngắt
+        # dòng → chỉ làm khi kieu_dang.chong_mo_coi = true (AI/kênh chọn); mặc định ngắt tham lam thuần (máy không tự đổi chỗ xuống dòng)
+        if kd.get("chong_mo_coi") and len(cac) >= 2 and len(cac[-1]) == 1 and len(cac[-2]) >= 3:
             tcu = cac[-2][-1]
             if tcu[1] + cach + cac[-1][0][1] <= rong_max_px:
                 cac[-2] = cac[-2][:-1]; cac[-1] = [tcu] + cac[-1]
         dong.extend(cac)
     dong = _bo_dau_dau_cuoi(dong)
     if len(dong) >= 2:                                         # nhiều dòng → dấu dòng dưới không được chạm chân dòng trên
-        kd, cao_dong, base = _noi_dong([" ".join(t for t, _ in d) for d in dong], kd, cao_dong)
+        kd, cao_dong, base = _noi_dong([" ".join(t for t, _, _ in d) for d in dong], kd, cao_dong)
     # toạ độ
-    rong_dong = [sum(w for _, w in d) + cach * max(0, len(d) - 1) for d in dong]
+    rong_dong = [sum(w for _, w, _ in d) + cach * max(0, len(d) - 1) for d in dong]
     bw = max(rong_dong) if rong_dong else 0.0
     bh = cao_dong * len(dong)
     can = kd["can"]
@@ -463,8 +538,8 @@ def bo_cuc(text, kieu_dang, rong_max_px=None, W=1080):
         x0 = 0.0 if can == "trai" else (bw - lw) if can == "phai" else (bw - lw) / 2
         y = li * cao_dong
         x = x0; ds = []
-        for t, w in d:
-            tu = {"txt": t, "x": x, "y": y, "w": w, "h": cao_dong, "i": i, "dong": li}
+        for t, w, k in d:
+            tu = {"txt": t, "x": x, "y": y, "w": w, "h": cao_dong, "i": i, "dong": li, "moc": k}
             ds.append(tu); tat_ca.append(tu); i += 1
             x += w + cach
         ra_dong.append({"y": y, "w": lw, "x": x0, "tu": ds})
@@ -478,7 +553,8 @@ def _ky_tu(bc):
         t = tu["txt"]; truoc = 0.0
         for j, ch in enumerate(t):
             wp = _do(t[: j + 1], kd)[0]
-            ra.append({"txt": ch, "x": tu["x"] + truoc, "y": tu["y"], "w": max(wp - truoc, 1.0), "h": tu["h"], "i": i, "tu": tu["i"], "dong": tu["dong"]})
+            ra.append({"txt": ch, "x": tu["x"] + truoc, "y": tu["y"], "w": max(wp - truoc, 1.0), "h": tu["h"], "i": i, "tu": tu["i"], "dong": tu["dong"],
+                       "moc": tu.get("moc", tu["i"])})
             truoc = wp; i += 1
     return ra
 
@@ -555,10 +631,14 @@ _PHAN = CacheAnh("chu._PHAN")      # (txt, skey, vị trí gradient) → (skia.I
 
 def _shader_gradient(gr, rect):
     """gradient trên hộp rect (x0,y0,x1,y1): goc 0 = trái→phải, 90 = trên→dưới"""
-    ms = [mau_skia(m) for m in (gr.get("mau") or ["#ffffff", "#bbbbbb"])]     # thiếu màu → trung tính (AI phải ghi màu)
+    if not gr.get("mau"):                                                      # G-18: không còn trắng→#bbbbbb của máy
+        raise ThieuTruong("kieu_dang.gradient.mau", "gradient cần ≥ 2 màu hex")
+    ms = [mau_skia(_can_mau(m, "kieu_dang.gradient.mau")) for m in gr["mau"]]
     if len(ms) < 2:
         ms = ms * 2
-    goc = math.radians(float(gr.get("goc", 90)))
+    if gr.get("goc") is None:                                                  # G-18: không còn 90° (trên→dưới) của máy
+        raise ThieuTruong("kieu_dang.gradient.goc", "góc gradient (độ, 0 = trái→phải, 90 = trên→dưới)")
+    goc = math.radians(float(gr["goc"]))
     x0, y0, x1, y1 = rect
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     w, h = (x1 - x0), (y1 - y0)
@@ -602,7 +682,7 @@ def _bong_mo(txt, kd, viens, b, W_, H_, S, pl, pt, base, ng):
     _paragraph(txt, kd, paint=fp).paint(c, pl, pt)
     a = surf.makeImageSnapshot().toarray(colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kPremul_AlphaType)[..., 3]
     a = _nhoe_np(np.ascontiguousarray(a), float(b.get("mo", 0)) / 2 * S)
-    r, g, bl, al = mau(b.get("mau", "#000000cc"))
+    r, g, bl, al = mau(_can_mau(b.get("mau"), "kieu_dang.bong[].mau"))
     a = (a.astype(np.float32) * (al / 255.0))
     out = np.empty(a.shape + (4,), np.uint8)
     out[..., 0] = (a * (bl / 255.0) + 0.5).astype(np.uint8); out[..., 1] = (a * (g / 255.0) + 0.5).astype(np.uint8)
@@ -632,7 +712,7 @@ def _ve_phan(txt, kd, fill=None, grad_rect=None, vi_tri=(0.0, 0.0)):
         viens = sorted(kd["vien"], key=lambda v: -float(v["w"]))
         # --- bóng: hình bóng (viền dày nhất + fill) cùng màu, làm mờ, lệch ---
         for b in kd["bong"]:
-            mo = float(b.get("mo", 0)); mb = mau_skia(b.get("mau", "#000000cc"))
+            mo = float(b.get("mo", 0)); mb = mau_skia(_can_mau(b.get("mau"), "kieu_dang.bong[].mau"))
             if mo > 0:            # nhoè bằng cv2 (thu nhỏ → Gauss → phóng): Skia ImageFilters.Blur raster chậm ~10×
                 c.save(); c.resetMatrix()
                 c.drawImage(_bong_mo(txt, kd, viens, b, W_, H_, S, pl, pt, base, ng), 0, 0)
@@ -651,7 +731,7 @@ def _ve_phan(txt, kd, fill=None, grad_rect=None, vi_tri=(0.0, 0.0)):
         # --- viền: dày → mỏng ---
         for v in viens:
             sp = skia.Paint(AntiAlias=True); sp.setStyle(skia.Paint.kStroke_Style); sp.setStrokeWidth(2 * float(v["w"]))
-            sp.setStrokeJoin(skia.Paint.kRound_Join); sp.setStrokeCap(skia.Paint.kRound_Cap); sp.setColor(mau_skia(v.get("mau", "#000")))
+            sp.setStrokeJoin(skia.Paint.kRound_Join); sp.setStrokeCap(skia.Paint.kRound_Cap); sp.setColor(mau_skia(_can_mau(v.get("mau"), "kieu_dang.vien[].mau")))
             _paragraph(txt, kd, paint=sp).paint(c, pl, pt)
         # --- fill ---
         fp = skia.Paint(AntiAlias=True)
@@ -660,7 +740,7 @@ def _ve_phan(txt, kd, fill=None, grad_rect=None, vi_tri=(0.0, 0.0)):
             sh = sh.makeWithLocalMatrix(skia.Matrix.Translate(pl - vi_tri[0], pt - vi_tri[1]))
             fp.setShader(sh)
         else:
-            fp.setColor(mau_skia(fill if fill is not None else kd.get("mau", "#ffffff")))
+            fp.setColor(mau_skia(fill if fill is not None else _can_mau(kd.get("mau"), "kieu_dang.mau")))
         _paragraph(txt, kd, paint=fp).paint(c, pl, pt)
         img = surf.makeImageSnapshot()
         if S != 1:
@@ -690,7 +770,7 @@ def ve_khoi(canvas, rect, nen, alpha=1.0):
             lp.setImageFilter(skia.ImageFilters.Blur(mo / 2, mo / 2))
         canvas.saveLayer(None, lp)
         canvas.translate(float(b.get("x", 0)), float(b.get("y", 0)))
-        p = skia.Paint(AntiAlias=True); p.setColor(mau_skia(b.get("mau", "#0008"), alpha))
+        p = skia.Paint(AntiAlias=True); p.setColor(mau_skia(_can_mau(b.get("mau"), "nen.bong[].mau"), alpha))
         canvas.drawRRect(rr, p)
         canvas.restore()
     if nen.get("mau"):
@@ -704,7 +784,7 @@ def ve_khoi(canvas, rect, nen, alpha=1.0):
     v = nen.get("vien")
     if v and float(v.get("w", 0)) > 0:
         p = skia.Paint(AntiAlias=True); p.setStyle(skia.Paint.kStroke_Style); p.setStrokeWidth(float(v["w"]))
-        p.setColor(mau_skia(v.get("mau", "#fff"), alpha))
+        p.setColor(mau_skia(_can_mau(v.get("mau"), "nen.vien.mau"), alpha))
         canvas.drawRRect(rr, p)
 
 
@@ -732,7 +812,8 @@ def ve_chu(text, kieu_dang, W=1080, H=1920, rong_max_px=None, tach=None, u_phan=
     """Vẽ khối chữ → (np.uint8 RGBA thẳng (h,w,4), meta). meta: {"w","h" (ảnh), "khoi":(x0,y0,x1,y1) hộp nhìn thấy trong ảnh,
     "goc":(ox,oy) gốc toạ độ khối chữ trong ảnh, "le":{...}, "tu":[hộp từng từ (toạ độ ảnh)], "phan":[hộp từng phần], "n_phan"}.
     tach: None|"tu"|"ky_tu"; phan_tt: [trạng thái từng phần {"opacity","scale","x","y"}]; u_phan: [u] → opacity;
-    noi: chỉ số (hoặc tập chỉ số) từ đang nói → màu kd["mau_noi"]."""
+    noi: chỉ số (hoặc tập chỉ số) từ đang nói → màu kd["mau_noi"]; an_sau: chỉ số từ đang nói — từ sau đó chưa vẽ (hiện dần).
+    noi/an_sau là chỉ số chữ trong text.split() (mốc lời), dấu ngăn cách bị bỏ ở mép dòng vẫn giữ chỉ số (G-17)."""
     kd = _kd(kieu_dang, W)
     bc = bo_cuc(text, kd, rong_max_px, W)
     phan = _ky_tu(bc) if tach == "ky_tu" else bc["tu"]
@@ -762,7 +843,7 @@ def ve_chu(text, kieu_dang, W=1080, H=1920, rong_max_px=None, tach=None, u_phan=
         hop_phan = []
         for p in phan:
             i = p["i"]
-            tu_i = p.get("tu", i)
+            tu_i = p.get("moc", p.get("tu", i))             # G-17: so với chỉ số GỐC của chữ (mốc lời), không phải thứ tự phần còn hiện
             if an_sau is not None and tu_i > an_sau:        # hiện dần: từ sau từ đang nói → chưa vẽ (giữ chỗ để khối không nhảy)
                 hop_phan.append((p["x"] + ox, p["y"] + oy, p["w"], p["h"]))
                 continue

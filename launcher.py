@@ -173,7 +173,7 @@ CHECK_CODE = r'''
 import hashlib, importlib, json, pathlib
 root = pathlib.Path.cwd()
 report = {"imports": {}, "version": (root / "VERSION").read_text(encoding="utf-8").strip(), "source_changes": [], "source_missing": []}
-modules = ["faster_whisper", "av", "mediapipe", "numpy", "PIL", "scipy", "fontTools", "requests", "cryptography", "skia", "onnxruntime"]
+modules = ["faster_whisper", "av", "numpy", "PIL", "scipy", "fontTools", "requests", "cryptography", "cv2", "rapidocr_onnxruntime", "skia", "onnxruntime", "huggingface_hub", "tokenizers", "yt_dlp"]
 for name in modules:
     try:
         module = importlib.import_module(name)

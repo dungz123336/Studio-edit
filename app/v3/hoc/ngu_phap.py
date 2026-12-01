@@ -16,7 +16,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import chung as C
 
-PHIEN_BAN = 2
+PHIEN_BAN = 3                    # 1.2.23: chữ ký theo `huong` đo khi thiếu biên độ, anim mang huong + ai_quyet (J-04); khung + tỉ lệ cỡ (J-06)
 TEN_VAI = {"nhan": "nhãn", "tu_khoa": "từ khoá", "cam_xuc": "cảm xúc", "phu": "phụ"}
 # 1.2.21: trần số công thức / gộp lỏng / bản gọn đọc từ cau_hinh().get("hoc_ngu_phap", {}) — không còn số cứng trong mã
 MAC_DINH_CFG = {"toi_da_cong_thuc": 14, "gop_long": True, "gon_toi_da": 6, "gon_dai_dong": 300, "it_nhat_lap": 2, "cum_it_thi_giu_het": 6}
@@ -64,64 +64,128 @@ def _mode(xs):
     return Counter(xs).most_common(1)[0][0] if xs else None
 
 
+# hướng ĐO (khoá `huong` của ban_ghi) → hướng chuyển động trong chữ ký; cùng quy ước dấu với tu.x/tu.y (tu_tren = y âm = đi xuống)
+_HUONG_SLIDE_CK = {"tu_tren": "xuong", "tu_duoi": "len", "tu_trai": "phai", "tu_phai": "trai"}
+_HUONG_POP_CK = {"tu_to": "to", "tu_nho": "nho"}
+
+
+def _so(x):
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
 def _chu_ky_dong(d):
+    """chữ ký một dòng = kiểu vào + hướng. Hướng suy từ BIÊN ĐỘ ĐO (tu.x/y, tu.scale) khi có; bản ghi 1.2.23 để trống biên độ máy không đo
+    (J-04, `ai_quyet`) thì đọc khoá `huong` ĐO được; không có cả hai → không ghi hướng (trước: mặc định "len" / "nho" → đảo hướng mẫu)."""
     an = d.get("anim") or {}
     v = an.get("vao") or {}
     tu = v.get("tu") or {}
+    hg = v.get("huong")
     huong = ""
     if v.get("kieu") == "slide":
-        x, y = tu.get("x", 0) or 0, tu.get("y", 0) or 0
-        huong = ("xuong" if y < 0 else "len") if abs(y) >= abs(x) else ("phai" if x < 0 else "trai")
+        x, y = _so(tu.get("x")), _so(tu.get("y"))
+        if (x or 0) or (y or 0):
+            x, y = x or 0, y or 0
+            huong = ("xuong" if y < 0 else "len") if abs(y) >= abs(x) else ("phai" if x < 0 else "trai")
+        else:
+            huong = _HUONG_SLIDE_CK.get(hg, "")
     elif v.get("kieu") == "pop":
-        huong = "to" if (tu.get("scale") or 1) > 1 else "nho"
-    return f"{v.get('kieu', 'fade')}{('-' + huong) if huong else ''}" + ("~" if an.get("nhoe_dong") else "")
+        sc = _so(tu.get("scale"))
+        if sc is not None and sc != 1:
+            huong = "to" if sc > 1 else "nho"
+        else:
+            huong = _HUONG_POP_CK.get(hg, "")
+    elif v.get("kieu") == "wipe" and hg:
+        huong = str(hg)
+    return f"{v.get('kieu') or 'fade'}{('-' + huong) if huong else ''}" + ("~" if an.get("nhoe_dong") else "")
 
 
 def _chu_ky_cum(c):
     return " > ".join(f"{(d.get('_do') or {}).get('vai_cum', '?')}:{_chu_ky_dong(d)}" for d in c["noi_dung"]["dong"])
 
 
+def _gop_mot(xs, khoa_dich):
+    """các anim.vao (hoặc anim.ra) cùng kiểu → một anim: số = trung vị ĐO, chữ = mode; `huong` ĐO mang theo cho MỌI kiểu (J-04);
+    `ai_quyet` = hợp các dòng (trường máy không đo — AI / kênh quyết, engine báo thieu_truong nếu bỏ trống). Không ghi khoá None."""
+    k = _mode([x.get("kieu") for x in xs if x])
+    vs = [x for x in xs if x and x.get("kieu") == k]
+    a = {"kieu": k, "dai": _tv([x.get("dai") for x in vs]), "ease": _mode([x.get("ease") for x in vs]),
+         "huong": _mode([x.get("huong") for x in vs]), "do_may": _mode([x.get("do_may") for x in vs])}
+    a = {kk: vv for kk, vv in a.items() if vv is not None}
+    ch = {}
+    for kk in ("x", "y", "scale", "opacity", "blur"):
+        so = [_so((x.get(khoa_dich) or {}).get(kk)) for x in vs]
+        so = [x for x in so if x is not None]
+        if so:
+            ch[kk] = _tv(so, 2 if kk in ("scale", "opacity") else 0)
+    if ch:
+        a[khoa_dich] = ch
+    if k == "typewriter":
+        kt = _tv([x.get("ky_tu_moi_giay") for x in vs], 1)
+        if kt is not None:
+            a["ky_tu_moi_giay"] = kt
+    # hợp `ai_quyet` của các dòng: trường một dòng không đo mà dòng khác đo được vẫn giữ trong danh sách (số trung vị chưa chắc cho mọi lần)
+    aq = sorted({str(q) for x in vs for q in (x.get("ai_quyet") or []) if q})
+    if aq:
+        a["ai_quyet"] = aq
+    return a
+
+
 def _gop_anim(ds):
-    """nhiều dòng cùng vai cùng chữ ký → anim trung vị (kiểu, dai, ease mode, tu x/y/scale trung vị, nhoè)"""
+    """nhiều dòng cùng vai cùng chữ ký → anim trung vị (kiểu, dai, ease mode, hướng đo, tu x/y/scale trung vị, nhoè, ai_quyet)"""
     vao = [((d.get("anim") or {}).get("vao") or {}) for d in ds]
     ra = [((d.get("anim") or {}).get("ra") or {}) for d in ds]
     kq = {}
     if any(vao):
-        k = _mode([v.get("kieu") for v in vao if v])
-        vs = [v for v in vao if v.get("kieu") == k]
-        a = {"kieu": k, "dai": _tv([v.get("dai") for v in vs]), "ease": _mode([v.get("ease") for v in vs])}
-        tu = {}
-        for kk in ("x", "y", "scale", "opacity", "blur"):
-            xs = [((v.get("tu") or {}).get(kk)) for v in vs]
-            xs = [x for x in xs if x is not None]
-            if xs:
-                tu[kk] = _tv(xs, 2 if kk in ("scale", "opacity") else 0)
-        if tu:
-            a["tu"] = tu
-        if k == "wipe":
-            a["huong"] = _mode([v.get("huong") for v in vs])
-        kq["vao"] = a
+        kq["vao"] = _gop_mot(vao, "tu")
         tach = _mode([(d.get("anim") or {}).get("tach") for d in ds])
         if tach:
-            kq["tach"] = tach; kq["so_le"] = _tv([(d.get("anim") or {}).get("so_le") for d in ds])
+            kq["tach"] = tach
+            sl = _tv([(d.get("anim") or {}).get("so_le") for d in ds])
+            if sl is not None:
+                kq["so_le"] = sl
+            else:                                      # J-04: không đo được nhịp từng từ → không ghi so_le: None, ghi AI quyết
+                kq["vao"]["ai_quyet"] = sorted(set(kq["vao"].get("ai_quyet") or []) | {"so_le"})
     if any(ra):
-        k = _mode([r.get("kieu") for r in ra if r])
-        rs = [r for r in ra if r.get("kieu") == k]
-        a = {"kieu": k, "dai": _tv([r.get("dai") for r in rs]), "ease": _mode([r.get("ease") for r in rs])}
-        toi = {}
-        for kk in ("x", "y", "scale", "opacity", "blur"):
-            xs = [((r.get("toi") or {}).get(kk)) for r in rs]
-            xs = [x for x in xs if x is not None]
-            if xs:
-                toi[kk] = _tv(xs, 2 if kk in ("scale", "opacity") else 0)
-        if toi:
-            a["toi"] = toi
-        kq["ra"] = a
+        kq["ra"] = _gop_mot(ra, "toi")
     nh = [(d.get("anim") or {}).get("nhoe_dong") for d in ds]
     nh = [x for x in nh if x]
     if nh:
         kq["nhoe_dong"] = _tv(nh, 1)
     return kq
+
+
+def _ti_le_co(ds):
+    """J-06: trung vị cỡ chữ / cao khung bản ghi (`_do.co_ti_le_cao` của ban_ghi 1.2.23) — để quy đổi sang khung đích khác tỉ lệ.
+    Bản ghi cũ không có → None (khung cũ ép 9:16 nên không suy ngược được)."""
+    return _tv([(d.get("_do") or {}).get("co_ti_le_cao") for d in ds], 4)
+
+
+def khung_cua(bg):
+    """J-06: khung px mà `co`/hộp/dx của bản ghi dùng: `khung_ban_ghi` (1.2.23, đúng tỉ lệ nguồn); bản ghi cũ → None (không đoán)"""
+    k = bg.get("khung_ban_ghi")
+    if isinstance(k, (list, tuple)) and len(k) == 2:
+        try:
+            w, h = int(k[0]), int(k[1])
+            if w > 0 and h > 0:
+                return [w, h]
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def _co_doc(px, ti_le, khung):
+    """cỡ chữ cho AI: "54px (khung 1920×1080 · 5,0% cao khung)" — px chỉ đúng trên khung bản ghi; khung khác thì quy theo % cao"""
+    s = f"{int(px)}px" if px else "?px"
+    phan = []
+    if khung:
+        phan.append(f"khung {khung[0]}×{khung[1]}")
+    if ti_le:
+        phan.append(f"{ti_le * 100:.1f}% cao khung".replace(".", ","))
+    return s + (f" ({' · '.join(phan)})" if phan else "")
 
 
 def _cong_thuc_cum(nhom, ten):
@@ -133,7 +197,8 @@ def _cong_thuc_cum(nhom, ten):
         co_max = [max(x["co"] for x in c["noi_dung"]["dong"]) for c in nhom]
         e = {"vai": _mode([(d.get("_do") or {}).get("vai_cum") for d in ds]),
              "co_so_voi_tu_khoa": round(float(np.median([d["co"] / max(m, 1) for d, m in zip(ds, co_max)])), 2),
-             "co_px_tv": _tv([d["co"] for d in ds], 0), "dam": _mode([d.get("dam") for d in ds]), "hoa": _mode([bool(d.get("hoa")) for d in ds]),
+             "co_px_tv": _tv([d["co"] for d in ds], 0), "co_ti_le_cao_tv": _ti_le_co(ds),
+             "dam": _mode([d.get("dam") for d in ds]), "hoa": _mode([bool(d.get("hoa")) for d in ds]),
              "mau": _mode([d.get("mau") for d in ds]), "tre": _tv([d.get("tre") for d in ds]),
              "so_tu_tv": _tv([len((d.get("text") or "").split()) for d in ds], 0), "so_ky_tu_tv": _tv([len(d.get("text") or "") for d in ds], 0),
              "font_goi_y": _mode([d.get("font_goi_y") for d in ds])}
@@ -151,6 +216,10 @@ def _cong_thuc_cum(nhom, ten):
         if any(d.get("bong") for d in ds):
             e["bong"] = True
         e["anim"] = _gop_anim(ds)
+        aq = sorted({str(q) for d in ds for q in (d.get("ai_quyet") or []) if q})
+        if aq:
+            e["ai_quyet"] = aq                         # J-04: font/đậm/màu… máy không đo của dòng → AI / kênh quyết
+        e = {k: v for k, v in e.items() if v is not None}
         dong.append(e)
     vt = [c.get("vi_tri") or {} for c in nhom]
     return {"ten": ten, "so_lan": len(nhom), "chu_ky": _chu_ky_cum(nhom[0]), "dong": dong,
@@ -169,11 +238,12 @@ def rut(bg):
     cum = [c for c in cum if c.get("noi_dung", {}).get("dong")]
     dur = float(bg.get("dur") or 1)
     np_ = {"phien_ban": PHIEN_BAN, "nguon": os.path.basename(str(bg.get("nguon"))), "dur": dur, "so_cum": len(cum),
-           "so_dong": sum(len(c["noi_dung"]["dong"]) for c in cum), "nghi_ngo": nghi_ngo, "cau_hinh": cfg}
+           "so_dong": sum(len(c["noi_dung"]["dong"]) for c in cum), "nghi_ngo": nghi_ngo, "cau_hinh": cfg,
+           "khung_ban_ghi": khung_cua(bg)}           # J-06: px (co, dx, đệm) trong ngữ pháp là px của khung này
     # số đo TRUNG VỊ của mọi dòng còn lại — làm mặc định cho khung JSON mẫu (thay 60/600/#FFFFFF/0.95 cố định)
     tat_ca = [d for c in cum for d in c["noi_dung"]["dong"]]
     cd = [(c.get("_do") or {}).get("cach_dong") for c in cum if (c.get("_do") or {}).get("cach_dong")]
-    np_["mac_dinh_do"] = {"co": _tv([d.get("co") for d in tat_ca], 0), "dam": _mode([d.get("dam") for d in tat_ca]),
+    np_["mac_dinh_do"] = {"co": _tv([d.get("co") for d in tat_ca], 0), "co_ti_le_cao": _ti_le_co(tat_ca), "dam": _mode([d.get("dam") for d in tat_ca]),
                           "mau": _mode([d.get("mau") for d in tat_ca]), "cach_dong": _tv(cd, 2)}
     # ── 1) công thức cụm (gộp theo chữ ký vai+kiểu vào; rồi gộp lỏng theo trình tự vai nếu chữ ký quá lẻ)
     nhom = {}
@@ -226,7 +296,7 @@ def rut(bg):
         for d in c["noi_dung"]["dong"]:
             v = (d.get("_do") or {}).get("vai_cum") or "?"
             vai.setdefault(v, []).append(d)
-    np_["chu_theo_vai"] = {v: {"so": len(ds), "co_px_tv": _tv([d["co"] for d in ds], 0), "dam": _mode([d.get("dam") for d in ds]),
+    np_["chu_theo_vai"] = {v: {"so": len(ds), "co_px_tv": _tv([d["co"] for d in ds], 0), "co_ti_le_cao_tv": _ti_le_co(ds), "dam": _mode([d.get("dam") for d in ds]),
                                "hoa_ti_le": round(sum(1 for d in ds if d.get("hoa")) / len(ds), 2),
                                "mau": [m for m, _ in Counter(d.get("mau") for d in ds).most_common(3)],
                                "xoay_ti_le": round(sum(1 for d in ds if d.get("xoay")) / len(ds), 2),
@@ -251,34 +321,53 @@ def rut(bg):
     return np_
 
 
-def _dong_gon(d, md):
+def _mo_vao(v, an, gon_=False):
+    """mô tả anim.vao cho AI đọc: kiểu, thời lượng, ease, hướng ĐO, biên độ ĐO; trường máy không đo → "AI quyết: …" (J-04)"""
+    if not v:
+        return "không đo được (AI quyết)"
+    tu = v.get("tu") or {}
+    mo = f"{v.get('kieu') or v.get('do_may') or '?'}" + (f" {v['dai']}s" if v.get("dai") is not None else "") + (f" {v['ease']}" if v.get("ease") else "")
+    if v.get("huong"):
+        mo += f" hướng {v['huong']}"
+    if tu.get("x") or tu.get("y"):
+        mo += (f" từ({int(tu.get('x', 0) or 0)},{int(tu.get('y', 0) or 0)})" if gon_ else f" từ ({int(tu.get('x', 0) or 0)}, {int(tu.get('y', 0) or 0)})px")
+    if tu.get("scale"):
+        mo += (f" sc{tu['scale']}" if gon_ else f" scale {tu['scale']}")
+    if an.get("tach"):
+        mo += f" tách {an['tach']}" + (f" so le {an['so_le']}" if (an.get("so_le") is not None and not gon_) else "")
+    if v.get("ai_quyet"):
+        mo += f" [AI quyết: {', '.join(v['ai_quyet'])}]"
+    return mo
+
+
+def _dong_gon(d, md, khung=None):
     an = d.get("anim") or {}
     v = an.get("vao") or {}; r = an.get("ra") or {}
-    tu = v.get("tu") or {}
-    mo = (f"{v.get('kieu')} {v.get('dai')}s" + (f" {v.get('ease')}" if v.get("ease") else "")) if v else "fade"
-    if tu.get("x") or tu.get("y"):
-        mo += f" từ({int(tu.get('x', 0) or 0)},{int(tu.get('y', 0) or 0)})"
-    if tu.get("scale"):
-        mo += f" sc{tu['scale']}"
-    if an.get("tach"):
-        mo += f" tách {an['tach']}"
-    return (f"{TEN_VAI.get(d['vai'], d['vai'])} ~{int(d.get('so_tu_tv') or 1)} từ {int(d.get('co_px_tv') or md.get('co') or 0)}px đậm {d.get('dam') or md.get('dam')}"
+    mo = _mo_vao(v, an, gon_=True)
+    co = int(d.get("co_px_tv") or md.get("co") or 0)
+    tl = d.get("co_ti_le_cao_tv")
+    return (f"{TEN_VAI.get(d['vai'], d['vai'])} ~{int(d.get('so_tu_tv') or 1)} từ {co}px" + (f"={tl * 100:.1f}%cao".replace(".", ",") if tl else "")
+            + f" đậm {d.get('dam') or md.get('dam')}"
             + (" HOA" if d.get("hoa") else "") + f" {d.get('mau') or md.get('mau')}" + (f" xoay {d['xoay']}°" if d.get("xoay") else "")
-            + (f" trễ {d['tre']}s" if d.get("tre") else "") + f" vào {mo}" + (f" ra {r.get('kieu')} {r.get('dai')}s" if r else "")
+            + (f" trễ {d['tre']}s" if d.get("tre") else "") + f" vào {mo}"
+            + ((f" ra {r.get('kieu') or r.get('do_may')}" + (f" {r['dai']}s" if r.get("dai") is not None else "")) if r else "")
             + (" viền" if d.get("vien") else "") + (" bóng" if d.get("bong") else "") + (f" nền {d['nen'].get('mau')}" if d.get("nen") else ""))
 
 
 def gon(np_, toi_da=6, dai_dong=300):
     """bản GỌN cho tóm tắt dựng (A4 in): ≤ `toi_da` công thức, mỗi dòng ≤ `dai_dong` ký tự — chỉ số đo, không chữ của mẫu"""
     md = np_.get("mac_dinh_do") or {}
+    kh = np_.get("khung_ban_ghi")
     ra = []
+    if kh:
+        ra.append(f"(px theo khung mẫu {kh[0]}×{kh[1]}; video khung khác → cỡ = % cao × cao khung đích)")
     for c in (np_.get("cong_thuc_cum") or [])[:toi_da]:
         dat = c.get("dat") or {}
         neo = f"{dat.get('anchor')}({dat.get('x')},{dat.get('y')}" + (f" {dat['so_voi']}×mặt" if dat.get("so_voi") in ("tren_dau", "duoi_cam") else "") + ")"
         dau = (f"{c['ten']} ×{c['so_lan']} · {len(c['dong'])} dòng · ~{c.get('dai_tv')}s · căn {c.get('can')} · neo {neo}"
                + (f" · sau người {int(c['sau_nguoi'] * 100)}%" if c.get("sau_nguoi") else "") + (f" · cách dòng {c['cach_dong_do']}" if c.get("cach_dong_do") else "")
                + (f" · tiếng {int(c['tieng_dong_luc_vao'] * 100)}%" if c.get("tieng_dong_luc_vao") else ""))
-        dong = " > ".join(_dong_gon(d, md) for d in c["dong"])
+        dong = " > ".join(_dong_gon(d, md, kh) for d in c["dong"])
         s = dau + " · " + dong
         if len(s) > dai_dong:
             s = s[:dai_dong - 1] + "…"
@@ -304,8 +393,17 @@ def _snippet(ctc, md=None):
         if d.get("tre"):
             e["tre"] = d["tre"]
         an = copy.deepcopy(d.get("anim") or {})
+        for kk in ("vao", "ra"):
+            # J-04: hướng ĐO / trường AI quyết / tên kiểu đo vào khung với tiền tố "_" (engine bỏ qua, khuôn không cảnh báo khong_biet) —
+            # AI chép khung vẫn thấy hướng mẫu và biết trường nào phải tự điền (thiếu thì engine báo thieu_truong)
+            if isinstance(an.get(kk), dict):
+                for k_cu, k_moi in (("huong", "_huong_do"), ("ai_quyet", "_ai_quyet"), ("do_may", "_do_may")):
+                    if k_cu in an[kk]:
+                        an[kk][k_moi] = an[kk].pop(k_cu)
         if an:
             e["anim"] = an
+        if d.get("ai_quyet"):
+            e["_ai_quyet"] = d["ai_quyet"]
         if d.get("nen"):
             e["nen"] = d["nen"]
         dong.append(e)
@@ -326,8 +424,19 @@ def _snippet(ctc, md=None):
 
 
 def doc_duoc(np_):
+    kh = np_.get("khung_ban_ghi")
     L = [f"NGỮ PHÁP học từ {np_.get('nguon')} ({np_.get('dur')}s, {np_.get('so_cum')} cụm / {np_.get('so_dong')} dòng chữ). Số là trung vị đo được; "
          "chữ của mẫu KHÔNG chép — mỗi công thức là một khung có tham số, điền chữ của video này vào. Dùng công thức nào cho câu nào là việc của bạn."]
+    if kh:
+        L.append(f"KHUNG: mọi px (cỡ, dx, x/y của chuyển động, đệm nền) là px của khung mẫu {kh[0]}×{kh[1]}. Video đang dựng khác khung → "
+                 f"quy đổi: cỡ = (% cao khung) × cao khung đích; px khác × (cao khung đích / {kh[1]}).")
+    else:
+        L.append("KHUNG: bản ghi cũ không ghi khung — px là px theo cao 1920; mẫu không phải 9:16 thì đo lại mẫu trước khi dùng cỡ.")
+    L.append("Trường ghi «AI quyết» = máy KHÔNG đo được (biên độ, nhịp, ease, font…): bạn / quyết định kênh chọn, không có số mặc định.")
+    ol = np_.get("ocr_loi")
+    if isinstance(ol, dict) and ol.get("loi"):
+        L.append(f"⚠ OCR lỗi {ol.get('loi')}/{ol.get('goi')} lượt khi đo bản ghi — vệt có khung lỗi đã bị bỏ, có thể thiếu vài dòng chữ "
+                 "(khung lỗi KHÔNG phải 'không có chữ'); đối chiếu ảnh bằng chứng trước khi kết luận mẫu không có kiểu chữ nào đó.")
     L.append("CÔNG THỨC CỤM (theo số lần xuất hiện):")
     for c in np_.get("cong_thuc_cum") or []:
         dat = c["dat"]
@@ -338,20 +447,16 @@ def doc_duoc(np_):
         for d in c["dong"]:
             an = d.get("anim") or {}
             v = an.get("vao") or {}; r = an.get("ra") or {}
-            tu = v.get("tu") or {}
-            mo = f"{v.get('kieu')} {v.get('dai')}s {v.get('ease') or ''}".strip() if v else "fade"
-            if tu.get("x") or tu.get("y"):
-                mo += f" từ ({int(tu.get('x', 0) or 0)}, {int(tu.get('y', 0) or 0)})px"
-            if tu.get("scale"):
-                mo += f" scale {tu['scale']}"
+            mo = _mo_vao(v, an)
             if an.get("nhoe_dong"):
                 mo += f" nhoè {an['nhoe_dong']}"
-            if an.get("tach"):
-                mo += f" tách {an['tach']} so le {an.get('so_le')}"
-            L.append(f"    · {TEN_VAI.get(d['vai'], d['vai'])}: ~{int(d.get('so_tu_tv') or 1)} từ, cỡ {d.get('co_px_tv')}px ({d['co_so_voi_tu_khoa']}× từ khoá), đậm {d.get('dam')}"
+            L.append(f"    · {TEN_VAI.get(d['vai'], d['vai'])}: ~{int(d.get('so_tu_tv') or 1)} từ, cỡ {_co_doc(d.get('co_px_tv'), d.get('co_ti_le_cao_tv'), kh)}"
+                     f" ({d.get('co_so_voi_tu_khoa')}× từ khoá), đậm {d.get('dam') if d.get('dam') is not None else 'AI quyết'}"
                      + (", HOA" if d.get("hoa") else "") + f", {d.get('mau')}" + (f", xoay {d['xoay']}°" if d.get("xoay") else "") + (f", dx {int(d['dx'])}" if d.get("dx") else "")
-                     + f", trễ {d.get('tre')}s · vào {mo}" + (f" · ra {r.get('kieu')} {r.get('dai')}s" + (f" tới ({int((r.get('toi') or {}).get('x', 0) or 0)}, {int((r.get('toi') or {}).get('y', 0) or 0)})" if (r.get("toi") or {}).get("x") or (r.get("toi") or {}).get("y") else "") if r else " · ra: giữ tới hết")
-                     + (f" · nền thẻ {d['nen'].get('mau')}" if d.get("nen") else "") + (f" · font: {d['font_goi_y']}" if d.get("font_goi_y") else ""))
+                     + (f", trễ {d['tre']}s" if d.get("tre") is not None else "") + f" · vào {mo}" + (f" · ra {r.get('kieu') or r.get('do_may')}" + (f" {r['dai']}s" if r.get("dai") is not None else "")
+                                                               + (f" hướng {r['huong']}" if r.get("huong") else "") + (f" [AI quyết: {', '.join(r['ai_quyet'])}]" if r.get("ai_quyet") else "") + (f" tới ({int((r.get('toi') or {}).get('x', 0) or 0)}, {int((r.get('toi') or {}).get('y', 0) or 0)})" if (r.get("toi") or {}).get("x") or (r.get("toi") or {}).get("y") else "") if r else " · ra: giữ tới hết")
+                     + (f" · nền thẻ {d['nen'].get('mau')}" if d.get("nen") else "") + (f" · font: {d['font_goi_y']}" if d.get("font_goi_y") else "")
+                     + (f" · AI quyết: {', '.join(d['ai_quyet'])}" if d.get("ai_quyet") else ""))
         L.append(f"    khung JSON: {_snippet(c, np_.get('mac_dinh_do'))}")
     dat = np_.get("dat") or {}
     L.append("ĐẶT SO VỚI MẶT: " + ", ".join(f"{k} {int(v * 100)}%" for k, v in (dat.get("phan_bo") or {}).items())
@@ -361,7 +466,7 @@ def doc_duoc(np_):
     nh = np_.get("nhip") or {}
     L.append(f"NHỊP: {nh.get('cum_moi_10s')} cụm mỗi 10 s · mỗi cụm ~{nh.get('dai_cum_tv')}s · khe giữa cụm ~{nh.get('khe_tv')}s (lớn nhất {nh.get('khe_max')}s) · tối đa {nh.get('cung_luc_max')} cụm cùng lúc"
              + f" · cụm đầu tại {nh.get('cum_dau_tien_giay')}s" + (f" · cụm vào lệch ~{nh.get('lech_so_voi_tu_dau_tv')}s so với từ đầu nó bám, mỗi cụm phủ ~{nh.get('so_tu_loi_moi_cum_tv')} từ lời" if nh.get("lech_so_voi_tu_dau_tv") is not None else ""))
-    L.append("CHỮ THEO VAI: " + " | ".join(f"{TEN_VAI.get(v, v)}: {x['so']} dòng, ~{x['co_px_tv']}px, đậm {x['dam']}, HOA {int(x['hoa_ti_le'] * 100)}%, màu {'/'.join(m for m in x['mau'] if m)}"
+    L.append("CHỮ THEO VAI: " + " | ".join(f"{TEN_VAI.get(v, v)}: {x['so']} dòng, ~{_co_doc(x.get('co_px_tv'), x.get('co_ti_le_cao_tv'), None)}, đậm {x['dam']}, HOA {int(x['hoa_ti_le'] * 100)}%, màu {'/'.join(m for m in x['mau'] if m)}"
                                        + (f", xoay {int(x['xoay_ti_le'] * 100)}%" if x.get("xoay_ti_le") else "") + f", vào {'/'.join(x['vao'])}, ra {'/'.join(x['ra'])}" for v, x in (np_.get("chu_theo_vai") or {}).items()))
     L.append("BẢNG MÀU CHỮ: " + ", ".join(f"{m['mau']} {int(m['ti_le'] * 100)}%" for m in np_.get("bang_mau") or []))
     n = np_.get("nen") or {}
@@ -381,12 +486,45 @@ def doc_duoc(np_):
     return L
 
 
+def ban_ghi_that(bg):
+    """T4-03: bản ghi có DỮ LIỆU THẬT để rút ngữ pháp → (True, "") | (False, lý do). Cần: object, có `phien_ban`, `cum` là danh sách
+    (rỗng được — mẫu không có chữ là số đo thật), `dur` là số > 0. Tệp rỗng / hỏng / ghi dở → không rút (trước: ngu-phap.json sinh từ
+    bản ghi hỏng thành khoá 'tầng 2 đã xong')."""
+    if not isinstance(bg, dict) or not bg:
+        return False, "ban-ghi.json không có / rỗng / không phải object"
+    if bg.get("phien_ban") is None:
+        return False, "ban-ghi.json thiếu phien_ban (tệp ghi dở hoặc không phải bản ghi)"
+    if not isinstance(bg.get("cum"), list):
+        return False, "ban-ghi.json thiếu danh sách cụm `cum`"
+    try:
+        if not float(bg.get("dur") or 0) > 0:
+            return False, "ban-ghi.json không có thời lượng mẫu (dur)"
+    except (TypeError, ValueError):
+        return False, "ban-ghi.json thời lượng mẫu (dur) không phải số"
+    for c in bg["cum"]:
+        if not isinstance(c, dict) or not isinstance((c.get("noi_dung") or {}).get("dong", []), list):
+            return False, "ban-ghi.json có cụm sai dạng"
+    return True, ""
+
+
 def tu_thu_muc(tm, log=print):
+    p = os.path.join(tm, "ngu-phap.json")
     bg = C.doc_json(os.path.join(tm, "ban-ghi.json"), {}) or {}
-    if not bg:
+    that, ly = ban_ghi_that(bg)
+    if not that:
+        # T4-03: không sinh ngu-phap.json từ bản ghi rỗng/hỏng; ngu-phap.json CŨ (của bản ghi trước) cũng bỏ — nó không khớp bản ghi hiện tại
+        cu = [x for x in (p, os.path.join(tm, "ngu-phap.md")) if os.path.isfile(x)]
+        for x in cu:
+            try:
+                os.remove(x)
+            except OSError as ex:
+                log(f"  ngữ pháp: không xoá được {os.path.basename(x)} cũ ({ex})")
+        if bg or cu:
+            log(f"  ngữ pháp: KHÔNG rút — {ly}" + (" (đã bỏ ngu-phap cũ)" if cu else "") + "; đo lại bản ghi (tầng 2) trước")
         return None
     np_ = rut(bg)
-    p = os.path.join(tm, "ngu-phap.json")
+    if isinstance(bg.get("ocr_loi"), dict) and bg["ocr_loi"].get("loi"):
+        np_["ocr_loi"] = bg["ocr_loi"]                 # T4-02 vòng 3: bản ghi có lượt OCR lỗi (dưới ngưỡng) — vài dòng có thể đã bị bỏ
     C.ghi_json(p, np_)
     pm = os.path.join(tm, "ngu-phap.md")
     with open(pm, "w", encoding="utf-8") as f:

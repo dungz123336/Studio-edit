@@ -2,32 +2,31 @@
 # © 2026 Studio dựng video. STUDIO-DUNG-VIDEO · BAN QUYEN.
 # Phần mềm có bản quyền. CẤM sao chép, sửa đổi, dịch ngược, phân phối lại dưới mọi hình thức.
 # Mọi hành vi dùng/chia sẻ trái phép đều bị truy vết theo mã bản quyền gắn trong bản giao.
-"""Bộ não — nạp, tra, kiểm bài học, quản lý hồ sơ cá nhân. Xem nao/NAO.md.
+"""Bộ não — kiểm bài học, quản lý hồ sơ cá nhân.
 
-    python3 nao.py nap                 # in: gốc (đề mục) + hồ sơ hiện tại + danh mục kiến thức — đọc trước khi dựng
-    python3 nao.py tim "hook"          # tìm đoạn liên quan trong gốc + kiến thức + hồ sơ (theo từ khoá/thẻ)
-    python3 nao.py kiem <file.md>      # kiểm bài học mới: đủ mục, có phần chống sao chép, không đè cái cũ
-    python3 nao.py chi-muc             # dựng lại nao/kien-thuc/CHI-MUC.md
-    python3 nao.py noi-hoc             # thư mục ghi bài học mới (người dùng: cua-toi · người bán: nguoi-ban)
-    python3 nao.py ho-so               # hồ sơ đang dùng
-    python3 nao.py ho-so tao <ten>     # tạo hồ sơ mới từ mẫu trống
-    python3 nao.py ho-so tao <ten> --tu neon   # tạo hồ sơ từ bộ phong cách mẫu (soi-dong · bien-tap · neon)
+    python3 nao.py ho-so               # hồ sơ đang dùng + danh sách hồ sơ
+    python3 nao.py ho-so tao <ten>     # tạo hồ sơ mới TRỐNG (từ khuôn _mau) — gu học từ video / kênh của chính người dùng
     python3 nao.py ho-so dung <ten>    # chuyển hồ sơ
+    python3 nao.py noi-hoc             # thư mục ghi bài học mới (người dùng: cua-toi · người bán: nguoi-ban)
+    python3 nao.py kiem <file.md>      # kiểm bài học mới: đủ mục, có phần chống sao chép, không đè cái cũ
+
+1.2.23 (C-24): GỠ `nap` / `tim` / `chi-muc` / `quy-trinh` của bộ công cụ 1.x — đọc nao/goc/ + nao/QUY-TRINH-CHUAN.md (không có trong
+gói → nổ), in bản kê kho của ban_ke_kho.py (đã xoá) và đánh dấu phiếu 12 bước (đã thôi dùng). Lõi v3 nạp hồ sơ qua `v2/st.py`.
 """
-import copy, json, os, re, shutil, sys, unicodedata, uuid
+import os, re, shutil, sys, unicodedata
 
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAO = os.path.join(SKILL, "nao")
-GOC, KT, CN, PCM = (os.path.join(NAO, x) for x in ("goc", "kien-thuc", "ca-nhan", "phong-cach-mau"))
+KT, CN = (os.path.join(NAO, x) for x in ("kien-thuc", "ca-nhan"))
+# 1.2.23 (C-27, quyết định anh 14/11 — Studio trắng): GỠ ba "bộ phong cách mẫu" của người bán (nao/phong-cach-mau: soi-dong ·
+# bien-tap · neon — font, màu, nhịp, mức nhạc, hiệu ứng hợp/cấm của người bán trộn thẳng vào hồ sơ khách). Hồ sơ mới luôn TRỐNG.
+# `--tu <bộ>` của bản cũ bị BỎ QUA có báo (không lỗi) — bên gọi cũ vẫn tạo được hồ sơ trống.
+TEN_HO_SO = re.compile(r"^(?!_)[\w.-]{1,64}$")         # một cấp thư mục, không dấu phân cách / "..", không bắt đầu "_" (khuôn _mau)
 
 
 def bo_phong_cach():
-    return sorted(x for x in os.listdir(PCM) if os.path.isdir(os.path.join(PCM, x))) if os.path.isdir(PCM) else []
-
-
-def kd(s):
-    s = unicodedata.normalize("NFD", s.lower())
-    return "".join(c for c in s if unicodedata.category(c) != "Mn").replace("đ", "d")
+    """C-27: không còn bộ phong cách mẫu — giữ hàm (trả rỗng) cho bên gọi cũ"""
+    return []
 
 
 def ho_so():
@@ -65,82 +64,22 @@ def bai_hoc():
     return ds
 
 
-def noi_hoc():
-    """thư mục ghi bài học mới: máy người bán (có file NGUOI-BAN) → nguoi-ban, còn lại → cua-toi"""
-    lop = "nguoi-ban" if os.path.exists(os.path.join(SKILL, "NGUOI-BAN")) else "cua-toi"
-    d = os.path.join(KT, lop); os.makedirs(d, exist_ok=True)
-    return d
-
-
-def _phieu(so, dau_ra):
+def la_may_nguoi_ban():
+    """1.2.23 (B-20): máy người bán = có THẺ NGƯỜI BÁN ký số gắn mã máy (ban_quyen.nguoi_ban) — không còn tin tệp NGUOI-BAN
+    (tệp rỗng ai cũng tạo được). Không kiểm được (thiếu thư viện…) → coi là máy người dùng (ghi vào cua-toi, không bao giờ mất bài)."""
     try:
         sys.path.insert(0, os.path.join(SKILL, "scripts"))
-        import quy_trinh
-        quy_trinh.danh_dau(so, dau_ra)
+        import ban_quyen
+        return bool(ban_quyen.nguoi_ban())
     except Exception:
-        pass
+        return False
 
 
-def nap():
-    _phieu(2, f"đã nạp gốc + hồ sơ {ho_so()} + góp ý gần nhất")
-    print("══ BỘ NÃO — nạp theo thứ tự: GỐC → CÁ NHÂN → (đọc video) → KIẾN THỨC theo vấn đề → KHO ══\n")
-    print("① GỐC (luôn áp dụng)")
-    for f in sorted(os.listdir(GOC)):
-        s = open(os.path.join(GOC, f), encoding="utf-8").read()
-        tieu = re.findall(r"^## (.+)$", s, re.M)
-        print(f"  · nao/goc/{f}: " + " | ".join(tieu[:6]))
-    hs = ho_so()
-    print(f"\n② CÁ NHÂN — hồ sơ đang dùng: {hs or '(chưa có)'}")
-    if hs:
-        d = os.path.join(CN, hs)
-        for f in sorted(os.listdir(d)):
-            print(f"  · nao/ca-nhan/{hs}/{f}")
-        gy = os.path.join(d, "gop-y.md")
-        if os.path.exists(gy):
-            dong = [l for l in open(gy, encoding="utf-8") if l.startswith("| ") and not l.startswith("| Ngày")]
-            print("  góp ý gần nhất:")
-            for l in dong[-4:]:
-                print("    " + l.strip()[:150])
-    print("\n③ KIẾN THỨC (chỉ mượn bài khớp vấn đề — `nao.py tim <chủ đề>`)")
-    for f in bai_hoc():
-        d, _ = dau(os.path.join(KT, f))
-        tb = " [ĐÃ THAY bởi " + d["thay_boi"] + "]" if d.get("thay_boi") else ""
-        print(f"  · {f}  ({d.get('do_tin_cay', '?')[:20]})  thẻ {d.get('the', '')}{tb}")
-    print("\n④ KHO — tra sau khi đã biên kịch: kho/kho-hieu-ung.md (44 hiệu ứng) · "
-          "<kho>/ban-do-kho/BAN-DO-KHO.md (nhạc, SFX, LUT, nền, font — `ban_do_kho.py tim`)")
-    print("   ĐI CHỢ như editor (bước 7, bắt buộc): `scripts/tham_kho.py <ban-chu.json> --mood \"…\"` → phiếu đi chợ;"
-          " luật chọn ở nao/goc/6-di-cho-kho.md")
-    print()
-    try:                       # thuộc kho: mọi công cụ, hiệu ứng, kiểu chữ, tài nguyên đang có — tự sinh, luôn mới
-        import ban_ke_kho
-        ban_ke_kho.main(ngan=True)
-    except Exception as e:
-        print(f"(không in được bản kê kho: {e} — chạy scripts/ban_ke_kho.py)")
-
-
-def tim(tu):
-    try:                       # chỉ ghi nháp — bước 5 do Claude tự `quy_trinh.py xong 5 "<bài mượn + lý do>"`
-        sys.path.insert(0, os.path.join(SKILL, "scripts"))
-        import quy_trinh
-        quy_trinh.ghi_nhap(5, f"tra kiến thức: {tu}")
-    except Exception:
-        pass
-    tk = [kd(x) for x in tu.split()]
-    nguon = [os.path.join(GOC, f) for f in sorted(os.listdir(GOC))] + [os.path.join(KT, f) for f in bai_hoc()]
-    hs = ho_so()
-    if hs:
-        nguon += [os.path.join(CN, hs, f) for f in sorted(os.listdir(os.path.join(CN, hs))) if f.endswith(".md")]
-    for p in nguon:
-        s = open(p, encoding="utf-8").read()
-        doan = re.split(r"\n(?=#{2,3} )", s)
-        for d in doan:
-            if all(t in kd(d) for t in tk):
-                tieu = d.strip().splitlines()[0][:90]
-                print(f"── {os.path.relpath(p, SKILL)} › {tieu}")
-                than = [l for l in d.strip().splitlines()[1:] if l.strip()][:6]
-                for l in than:
-                    print("   " + l[:160])
-                print()
+def noi_hoc():
+    """thư mục ghi bài học mới: máy người bán (thẻ người bán ký số) → nguoi-ban, còn lại → cua-toi"""
+    lop = "nguoi-ban" if la_may_nguoi_ban() else "cua-toi"
+    d = os.path.join(KT, lop); os.makedirs(d, exist_ok=True)
+    return d
 
 
 def kiem(p):
@@ -164,127 +103,53 @@ def kiem(p):
     return not loi
 
 
-def chi_muc():
-    L = ["# Danh mục kiến thức (tự sinh — `scripts/nao.py chi-muc`)", "",
-         "| Bài học | Nguồn | Ngày | Thẻ | Độ tin cậy | Trạng thái |", "|---|---|---|---|---|---|"]
-    for f in bai_hoc():
-        d, _ = dau(os.path.join(KT, f))
-        tt = "thay bởi " + d["thay_boi"] if d.get("thay_boi") else "đang dùng"
-        L.append(f"| `{f}` | {d.get('nguon', '')[:60]} | {d.get('ngay', '')} | {d.get('the', '')} | "
-                 f"{d.get('do_tin_cay', '')[:30]} | {tt} |")
-    open(os.path.join(KT, "CHI-MUC.md"), "w", encoding="utf-8").write("\n".join(L) + "\n")
-    print("\n".join(L))
-
-
-def _doc_cau_hinh_mau(duong):
-    if not os.path.isfile(duong):
-        return {}
-    with open(duong, encoding="utf-8") as f:
-        cau_hinh = json.load(f)
-    if not isinstance(cau_hinh, dict):
-        raise ValueError(f"Cấu hình mẫu phải là một đối tượng JSON: {duong}")
-    return cau_hinh
-
-
-def _tron_cau_hinh_mau(cu, moi, bo_qua_ghi_chu=False):
-    for k, v in moi.items():
-        if bo_qua_ghi_chu and (k.startswith("_") or k == "quyet_dinh"):
-            continue
-        cu[k] = {**cu[k], **copy.deepcopy(v)} if isinstance(v, dict) and isinstance(cu.get(k), dict) else copy.deepcopy(v)
-    return cu
-
-
-def tao_ho_so_moi(ten, bo=None):
-    """Chuẩn bị hồ sơ trong thư mục ẩn, chỉ công bố khi mọi tệp đã ghi xong."""
-    if not re.fullmatch(r"[\w-]+", ten or "") or ten.startswith("_"):
-        raise ValueError("Mã hồ sơ chỉ gồm chữ, số, dấu gạch ngang; không bắt đầu bằng dấu gạch dưới")
+def tao_ho_so(ten):
+    """tạo hồ sơ TRỐNG nao/ca-nhan/<ten> từ khuôn _mau. 1.2.23 (C-26): làm ở thư mục tạm cạnh đích rồi đổi tên một lần — hỏng giữa
+    chừng (ổ đầy, khuôn thiếu, bị khoá) thì dọn sạch thư mục tạm, KHÔNG để lại hồ sơ dở (trước: thư mục dở nằm lại → tạo lại báo
+    "đã có hồ sơ"). Khuôn thiếu cau-hinh.json (gói cũ bỏ tệp này) → tạo cau-hinh.json rỗng {} (Studio điền tên kênh/màu khách chọn).
+    → đường dẫn hồ sơ. Lỗi → RuntimeError câu tiếng Việt."""
+    ten = unicodedata.normalize("NFC", str(ten or "").strip())
+    if not TEN_HO_SO.match(ten) or ten in (".", ".."):
+        raise RuntimeError(f"tên hồ sơ «{ten}» không hợp lệ — chỉ dùng chữ, số, '-', '_', '.' (tối đa 64 ký tự, không bắt đầu bằng '_')")
     dich = os.path.join(CN, ten)
     if os.path.exists(dich):
-        raise ValueError(f"Hồ sơ {ten} đã có — không ghi đè.")
-    mau_trong = os.path.join(CN, "_mau")
-    if not os.path.isdir(mau_trong):
-        raise ValueError("Không tìm thấy thư mục mẫu hồ sơ nao/ca-nhan/_mau")
-    if bo and (not re.fullmatch(r"[\w-]+", bo) or bo.startswith("_") or not os.path.isdir(os.path.join(PCM, bo))):
-        raise ValueError(f"Không có bộ phong cách '{bo}'. Có: {', '.join(bo_phong_cach())}")
-
-    from config import MAC_DINH
-    cau_hinh = copy.deepcopy(MAC_DINH)
-    # Đường dẫn kho, sức máy và máy chủ cập nhật thuộc cấu hình máy dùng chung.
-    for k in ("kho", "may", "cap_nhat"):
-        cau_hinh.pop(k, None)
-    _tron_cau_hinh_mau(cau_hinh, _doc_cau_hinh_mau(os.path.join(mau_trong, "cau-hinh.json")))
-    phong_cach_bo = ""
-    cau_hinh_bo = {}
-    if bo:
-        goc_bo = os.path.join(PCM, bo)
-        cau_hinh_bo = _doc_cau_hinh_mau(os.path.join(goc_bo, "cau-hinh.json"))
-        _tron_cau_hinh_mau(cau_hinh, cau_hinh_bo, True)
-        cau_hinh["_tu_bo"] = bo
-        p = os.path.join(goc_bo, "phong-cach.md")
-        if os.path.isfile(p):
-            with open(p, encoding="utf-8") as f:
-                noi_dung = f.read()
-            phong_cach_bo = noi_dung.split("\n", 1)[-1].strip()
-
-    tam = os.path.join(CN, ".tao-ho-so-" + uuid.uuid4().hex)
-    os.mkdir(tam)
+        raise RuntimeError(f"Hồ sơ {ten} đã có — không ghi đè.")
+    mau = os.path.join(CN, "_mau")
+    if not os.path.isdir(mau):
+        raise RuntimeError(f"thiếu khuôn hồ sơ {mau} — cài lại Studio (Tự sửa tất cả)")
+    tam = os.path.join(CN, f".tao-{ten}-{os.getpid()}")
     try:
-        shutil.copytree(mau_trong, tam, dirs_exist_ok=True)
-        with open(os.path.join(tam, "cau-hinh.json"), "w", encoding="utf-8") as f:
-            json.dump(cau_hinh, f, ensure_ascii=False, indent=2)
-        if phong_cach_bo:
-            pc = os.path.join(tam, "phong-cach.md")
-            noi_dung = ""
-            if os.path.isfile(pc):
-                with open(pc, encoding="utf-8") as f:
-                    noi_dung = f.read()
-            with open(pc, "w", encoding="utf-8") as f:
-                f.write(noi_dung.rstrip() + f"\n\n## Gu gốc từ bộ `{bo}` (chỉnh/xoá tuỳ khách)\n\n" + phong_cach_bo + "\n")
-        if bo:
-            # 1.2.21: giữ khả năng nhận quyết định kênh hợp lệ từ bộ mẫu.
-            qd = cau_hinh_bo.get("quyet_dinh")
-            if isinstance(qd, dict):
-                import time
-                sys.path.insert(0, os.path.join(SKILL, "v3"))
-                try:
-                    from ai import hop_dong as _HD
-                    loi_qd = _HD.kiem_quyet_dinh(qd)
-                except Exception as ex:
-                    loi_qd = [{"duong": "quyet_dinh", "goi_y": f"không nạp được ai/hop_dong: {ex}"}]
-                if loi_qd:
-                    print("CẢNH BÁO: quyet_dinh của bộ sai khuôn, không chép:", "; ".join(f"{l['duong']}: {l['goi_y']}" for l in loi_qd[:5]))
-                else:
-                    p_qd = os.path.join(tam, "quyet-dinh.json")
-                    with open(p_qd, "w", encoding="utf-8") as f:
-                        json.dump(dict(qd, _nguon=f"bo:{bo}", _luc=time.strftime("%Y-%m-%d %H:%M:%S")), f, ensure_ascii=False, indent=1)
-                    print(f"Đã chép quyết định kênh của bộ `{bo}` (phiên {qd.get('phien')}).")
-            else:
-                print(f"Bộ `{bo}` chưa có quyet_dinh — kênh sẽ phải Write quyet-dinh-kenh.json ở video đầu.")
-        if os.path.exists(dich):
-            raise ValueError(f"Hồ sơ {ten} đã có — không ghi đè.")
-        os.rename(tam, dich)
-        tam = None
-        return dich
-    finally:
-        # Chỉ dọn đường dẫn tạm do lời gọi này tạo, không bao giờ dọn hồ sơ đích.
-        if tam and os.path.normcase(os.path.dirname(os.path.realpath(tam))) == os.path.normcase(os.path.realpath(CN)):
+        if os.path.exists(tam):
             shutil.rmtree(tam)
+        shutil.copytree(mau, tam)
+        ch = os.path.join(tam, "cau-hinh.json")
+        if not os.path.isfile(ch):
+            with open(ch, "w", encoding="utf-8") as f:
+                f.write("{}\n")
+        os.rename(tam, dich)                                  # một bước: hoặc có hồ sơ đủ, hoặc không có gì
+    except FileExistsError:
+        shutil.rmtree(tam, ignore_errors=True)
+        raise RuntimeError(f"Hồ sơ {ten} vừa được tạo ở lượt khác — không ghi đè.")
+    except OSError as e:
+        shutil.rmtree(tam, ignore_errors=True)                # chỉ dọn phần của lượt này — không đụng `dich` (có thể của lượt khác)
+        raise RuntimeError(f"không tạo được hồ sơ {ten} ({type(e).__name__}: {e}) — ổ đầy hoặc thiếu quyền ghi; chưa để lại gì, thử lại")
+    return dich
 
 
 def lenh_ho_so(args):
     if not args:
         hs = ho_so()
         print(f"Hồ sơ đang dùng: {hs or '(chưa có)'}")
-        print("Có:", ", ".join(x for x in sorted(os.listdir(CN)) if os.path.isdir(os.path.join(CN, x)) and x != "_mau"))
-        print("Bộ phong cách mẫu:", ", ".join(bo_phong_cach()), " (tạo hồ sơ từ bộ: ho-so tao <ten> --tu <bo>)")
+        print("Có:", ", ".join(x for x in sorted(os.listdir(CN)) if os.path.isdir(os.path.join(CN, x)) and not x.startswith((".", "_"))))
         return
     if args[0] == "tao" and len(args) > 1:
-        bo = args[args.index("--tu") + 1] if "--tu" in args and args.index("--tu") + 1 < len(args) else None
+        if "--tu" in args:   # C-27: bộ phong cách mẫu đã gỡ — bỏ qua, vẫn tạo hồ sơ trống
+            print("Lưu ý: không còn bộ phong cách mẫu (--tu bị bỏ qua) — tạo hồ sơ TRỐNG; gu học từ video / kênh của chính người dùng.")
         try:
-            dich = tao_ho_so_moi(args[1], bo)
-        except (OSError, ValueError) as e:
+            dich = tao_ho_so(args[1])
+        except RuntimeError as e:
             sys.exit(str(e))
-        print(f"Đã tạo {dich}{' từ bộ ' + bo if bo else ''}. Hỏi người dùng theo HOI.md rồi chỉnh cau-hinh.json + phong-cach.md.")
+        print(f"Đã tạo {dich}. Hỏi người dùng theo HOI.md (hoặc học từ video / kênh của họ) rồi chỉnh cau-hinh.json + phong-cach.md.")
     elif args[0] == "dung" and len(args) > 1:
         if not os.path.isdir(os.path.join(CN, args[1])):
             sys.exit(f"Không có hồ sơ {args[1]}.")
@@ -294,17 +159,18 @@ def lenh_ho_so(args):
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    if not a or a[0] == "nap":
-        nap()
-    elif a[0] == "tim":
-        tim(" ".join(a[1:]))
-    elif a[0] == "kiem":
-        kiem(a[1])
+    if not a:
+        print(__doc__)
+        lenh_ho_so([])
+    elif a[0] == "kiem" and len(a) > 1:
+        sys.exit(0 if kiem(a[1]) else 1)
     elif a[0] == "noi-hoc":
         print(noi_hoc())
-    elif a[0] == "chi-muc":
-        chi_muc()
-    elif a[0] == "quy-trinh":
-        print(open(os.path.join(NAO, "QUY-TRINH-CHUAN.md"), encoding="utf-8").read())
     elif a[0] == "ho-so":
         lenh_ho_so(a[1:])
+    elif a[0] in ("nap", "tim", "chi-muc", "quy-trinh"):
+        sys.exit(f"`nao.py {a[0]}` thuộc bộ công cụ 1.x đã gỡ (1.2.23). Dựng video: `v2/st.py bat-dau …` rồi `v2/st.py nhanh doc` "
+                 "(máy tự nạp hồ sơ kênh) — xem SKILL.md.")
+    else:
+        print(__doc__)
+        sys.exit(2)

@@ -277,13 +277,15 @@ def muc_nhin(du_an):
 # ═════════════════════════════════════════════ giây gốc → giây thành phẩm (cat-de-xuat)
 def _anh_xa(du_an):
     c = chung.doc_json(os.path.join(du_an, "doc", "cat-de-xuat.json"))
-    if not c:
+    if not isinstance(c, dict) or not c:
         return None
-    ax = c.get("anh_xa")
+    # 1.2.23 (F-13): giây thành phẩm cho AI theo dòng thời gian AI ĐỌC (giu_doc) — bảng khung in lại sau khi cong_thuc đã cắt theo nhịp
+    # AI chọn vẫn cùng dòng thời gian mà cong_thuc dời mốc từ đó (không dời hai lần). Tệp cũ không có giu_doc → anh_xa như trước.
+    ax = None if isinstance(c.get("giu_doc"), list) and c.get("giu_doc") else c.get("anh_xa")
     if not ax:
         ax, tp = [], 0.0
-        for g in c.get("giu") or []:
-            if int(g.get("src", 0)) != 0:
+        for g in (c.get("giu_doc") if isinstance(c.get("giu_doc"), list) and c.get("giu_doc") else c.get("giu")) or []:
+            if not isinstance(g, dict) or int(g.get("src", 0) or 0) != 0:
                 continue
             ax.append([float(g["a"]), float(g["b"]), tp])
             tp += float(g["b"]) - float(g["a"])
@@ -323,31 +325,39 @@ def _luoi(W, H, canh_ngan, canh_bang):
     return cw, ch, cot, hang
 
 
-def _doc_khung(proxy, chi_so):
-    """{chỉ số khung: BGR} — đọc tuần tự (grab), chỉ giải ảnh khung cần; nhảy (seek) khi khoảng trống dài"""
+def _doc_khung_lan(proxy, chi_so, thu_nho=None):
+    """sinh (chỉ số, BGR) theo thứ tự — đọc tuần tự (grab), chỉ giải ảnh khung cần; nhảy (seek) khi khoảng trống dài.
+    thu_nho=(w, h): thu khung về cỡ ô NGAY khi đọc (1.2.23 F-14 — không giữ khung cỡ proxy trong RAM)."""
     can = sorted(set(int(x) for x in chi_so))
-    ra = {}
     if not can:
-        return ra
+        return
     cap = cv2.VideoCapture(proxy)
-    vi_tri = 0
-    for j in can:
-        if j - vi_tri > 90:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, j)
-            vi_tri = j
-        while vi_tri < j:
-            if not cap.grab():
+    try:
+        vi_tri = 0
+        for j in can:
+            if j - vi_tri > 90:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, j)
+                vi_tri = j
+            while vi_tri < j:
+                if not cap.grab():
+                    break
+                vi_tri += 1
+            if vi_tri != j:
                 break
+            ok, f = cap.read()
             vi_tri += 1
-        if vi_tri != j:
-            break
-        ok, f = cap.read()
-        vi_tri += 1
-        if not ok:
-            break
-        ra[j] = f
-    cap.release()
-    return ra
+            if not ok:
+                break
+            if thu_nho:
+                f = cv2.resize(f, tuple(thu_nho), interpolation=cv2.INTER_AREA)
+            yield j, f
+    finally:
+        cap.release()
+
+
+def _doc_khung(proxy, chi_so, thu_nho=None):
+    """{chỉ số khung: BGR} (giữ nguyên dạng trả về cho hoc/hoc.py); thu_nho=(w, h) → khung đã thu về cỡ đó"""
+    return dict(_doc_khung_lan(proxy, chi_so, thu_nho))
 
 
 def _ve_bang(khung_ds, cw, ch, cot, hang_toi_da, nhan, ra_ds, chat=85):
@@ -438,13 +448,22 @@ def bang(du_an, muc=None, ten="bang-khung"):
                 hi = mid
         nguong = hi
         chon = _chon(td, ts, bat_buoc, nguong, khoang)
-    anh_khung = _doc_khung(so["proxy"], chon)
     ax = _anh_xa(du_an)
     cat_set = set(so.get("cat") or [])
-    ds = [(anh_khung[j],) + _nhan(ts[j], ax) + (j in cat_set,) for j in chon if j in anh_khung]
     tm = os.path.join(du_an, "doc")
     ten_anh = lambda b: os.path.join(tm, f"{ten}.jpg" if b == 0 else f"{ten}-{b + 1}.jpg")
-    anh = _ve_bang(ds, cw, ch, cot, hang, None, ten_anh)
+    # 1.2.23 (F-14): vẽ TỪNG BẢNG — đọc khung đã thu về cỡ ô, đủ một bảng thì ghi ảnh rồi bỏ; RAM ≈ một bảng ô nhỏ thay vì
+    # mọi khung cỡ proxy (video 60 phút động: 1.800–5.400+ khung × 0,5–1,5 MB → vài GB, máy 8 GB tràn/treo)
+    anh, chon_doc, phan = [], [], []
+    for j, f in _doc_khung_lan(so["proxy"], chon, thu_nho=(cw, ch)):
+        chon_doc.append(j)
+        phan.append((f,) + _nhan(ts[j], ax) + (j in cat_set,))
+        if len(phan) >= moi_bang:
+            anh += _ve_bang(phan, cw, ch, cot, hang, None, lambda b, k=len(anh): ten_anh(k + b))
+            phan = []
+    if phan:
+        anh += _ve_bang(phan, cw, ch, cot, hang, None, lambda b, k=len(anh): ten_anh(k + b))
+    phan = None
     # xoá bảng thừa của lần trước
     b = len(anh)
     while os.path.isfile(ten_anh(b)):
@@ -453,7 +472,6 @@ def bang(du_an, muc=None, ten="bang-khung"):
         except OSError:
             break
         b += 1
-    chon_doc = [j for j in chon if j in anh_khung]
     bang_ds = []
     for k, p in enumerate(anh):
         phan = chon_doc[k * moi_bang:(k + 1) * moi_bang]
@@ -505,7 +523,7 @@ def soi(du_an, tu, den, fps=None, o_lon=False):
             j = min(j, n_v - 1)
         if not chi_so or j != chi_so[-1]:
             chi_so.append(j)
-    anh_khung = _doc_khung(proxy, chi_so)
+    anh_khung = _doc_khung(proxy, chi_so, thu_nho=(cw, ch))      # 1.2.23 (F-14): ≤ 360 khung giữ ở cỡ ô, không cỡ proxy
     ts_so = so.get("t") or []
     ax = _anh_xa(du_an)
     cat_set = set(so.get("cat") or [])

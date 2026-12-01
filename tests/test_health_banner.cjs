@@ -28,6 +28,8 @@ function setup(checks, extra = {}) {
     },
     $: node,
     dangChay: () => ({}),
+    dangCho: () => ({}),
+    bsSoMuc: () => '', bsBaoKetThuc() {}, bsTienDoChu: () => '', bsKetQuaChu: () => '', huySua() {},
     chuBQ: s => s,
     esc: s => s,
     nutGui() {},

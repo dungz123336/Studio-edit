@@ -15,6 +15,13 @@ data/
 projects/
 app/cau-hinh.json
 **/.ban-quyen.json
+**/.ban-quyen.json.*
+**/.nguoi-ban.json
+**/.dieu-khoan.json
+app/.ban-cu/
+app/.dang-cap-nhat.json
+app/.loi-tat-genos*
+app/nao/kien-thuc/cua-toi/
 .env
 .env.*
 !.env.example
@@ -30,7 +37,6 @@ app/studio/web/portable-instance.json
 # Personal channels; keep the seven shipped template/preset documents
 app/nao/ca-nhan/*
 !app/nao/ca-nhan/_mau/
-app/nao/ca-nhan/_mau/*.json
 
 # Caches and machine-generated models
 app/v3/mo-hinh/*

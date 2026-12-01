@@ -1,14 +1,16 @@
 # -*- coding: utf-8 -*-
 """Ghép bằng ffmpeg — CACHE THEO ĐOẠN.
-dung_base(du_an, ke_hoach, ctx=None) → base-<hash>.mp4: nguồn (hwaccel nếu có) → -ss/-t từng đoạn cat → concat → camera
-    → chỉnh màu/LUT (mau_video, chỉ khi viec.json cho phép) → nen_moi → mã hoá; KEYFRAME ép đúng ranh giới đoạn (cắt đoạn nhanh, chính xác).
+dung_base(du_an, ke_hoach, ctx=None) → base-<hash>.mp4: nguồn (hwaccel nếu có) → lượt đọc -ss/-t (1.2.23: gom đoạn cat, ≤ TOI_DA_INPUT_BASE
+    input; split + trim từng đoạn; đảo thứ tự quá trần → lô trung gian) → concat → camera → chỉnh màu/LUT (mau_video, chỉ khi viec.json
+    cho phép) → nen_moi (mỗi mục một nền) → mã hoá; KEYFRAME ép đúng ranh giới đoạn (cắt đoạn nhanh, chính xác).
 chia_doan(cat, fps) → [(f0, f1)] khung — ranh giới theo điểm cắt cat / mỗi ~8 s (6–10 s); chỉ phụ thuộc cat + fps ⇒ ổn định khi sửa lớp.
 chuan_bi_khuc + dung_khuc → cache/khuc/_khuc-<băm>.mp4: base[đoạn] + mọi lớp giao đoạn (sprite PNG cắt theo đoạn · video/ảnh trực tiếp
     có hoà trộn) + flash. Băm = base + đoạn + nội dung lớp giao đoạn + phiên bản engine ⇒ sửa 1 lớp chỉ dựng lại đoạn chứa nó.
     1.2.21 (B1) lớp sau người: base → overlay(lớp sau_nguoi) → overlay(người = [base][alpha-tl]alphamerge) → overlay(lớp khác); alpha-tl
     (dung_alpha_tl) tách MỘT lần cho hợp mọi khoảng, cắt theo đoạn như base; băm khúc gồm tên alpha-tl + khoảng người.
 dung_am(du_an, ke_hoach, ctx) → cache/am-tp-<băm>.m4a: trộn âm cả bài MỘT lần (giọng theo cat + nhạc + sfx + loudnorm).
-noi(du_an, khuc, am, ra, tong) → concat demuxer `-c copy` + mux âm → thanh-pham.mp4."""
+noi(du_an, khuc, am, ra, tong) → concat demuxer `-c copy` + mux âm → thanh-pham.mp4 (1.2.23: tệp đang mở → chờ ≤ 30 s, rồi lưu bản mới
+    <tên>-<giờ>.mp4 + báo rõ; ffconcat thoát dấu nháy)."""
 import os, re, shutil
 
 try:
@@ -48,7 +50,25 @@ def phan_cung():
     return _PHAN_CUNG
 
 
-def ma_hoa_args(encoder=None, chat_luong="that"):
+VT_BITRATE_MOC = (12e6, 6e6)          # VideoToolbox: b/s (thật, nhanh) ở mốc 1080×1920@30 — mức đã dùng từ 1.2.21
+VT_MOC_PX_GIAY = 1080 * 1920 * 30.0
+
+
+def _vt_bitrate(chat_luong, W=None, H=None, fps=None):
+    """G-11 (1.2.23): bitrate VideoToolbox tỉ lệ theo số điểm ảnh mỗi giây (W×H×fps) — cùng số bit mỗi điểm ảnh như mốc 1080×1920@30
+    (12M/6M), nên 1440p/4K/60 fps không còn vỡ khối vì bitrate cố định. Thiếu W/H/fps → mốc cũ."""
+    goc = VT_BITRATE_MOC[0 if chat_luong == "that" else 1]
+    try:
+        px = float(W) * float(H) * float(fps)
+    except (TypeError, ValueError):
+        px = 0.0
+    if px <= 0:
+        return goc
+    return max(goc * px / VT_MOC_PX_GIAY, 1e6)
+
+
+def ma_hoa_args(encoder=None, chat_luong="that", W=None, H=None, fps=None):
+    """W, H, fps (tuỳ chọn, 1.2.23 G-11): khổ + nhịp khung đang mã hoá — encoder theo bitrate (VideoToolbox) tính theo đó."""
     enc = encoder or phan_cung().get("encoder", "libx264")
     if enc == "h264_nvenc":
         return ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "19", "-b:v", "0", "-pix_fmt", "yuv420p"]
@@ -57,7 +77,8 @@ def ma_hoa_args(encoder=None, chat_luong="that"):
     if enc == "h264_amf":
         return ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "22", "-pix_fmt", "yuv420p"]
     if enc == "h264_videotoolbox":                         # 1.2.21: Mac
-        return ["-c:v", "h264_videotoolbox", "-b:v", "12M" if chat_luong == "that" else "6M", "-pix_fmt", "yuv420p"]
+        b = _vt_bitrate(chat_luong, W, H, fps)
+        return ["-c:v", "h264_videotoolbox", "-b:v", "%dk" % int(round(b / 1000)), "-pix_fmt", "yuv420p"]
     crf = "18" if chat_luong == "that" else "23"
     return ["-c:v", "libx264", "-preset", chung.hang_may()["x264_preset"], "-crf", crf, "-pix_fmt", "yuv420p"]
 
@@ -73,6 +94,21 @@ def _info(duong):
         except Exception:
             _INFO[duong] = {}
     return _INFO[duong]
+
+
+def _ly_do_ffprobe(p):
+    """T2-13 (đợt 2): lý do tiếng Việt vì sao ffprobe không đọc được p (hết giờ / tệp chỉ trên mây / không phải video…)"""
+    try:
+        ly = chung.ly_do_ffprobe(p)
+    except Exception:
+        ly = None
+    return ly or "ffprobe không đọc được tệp (không rõ lý do)"
+
+
+def _nguon_hong(p, viec):
+    """nguồn không đọc được → RuntimeError nói rõ tệp + lý do (không đoán số liệu thay)"""
+    return RuntimeError(f"không đọc được nguồn {os.path.basename(str(p))} để {viec}: {_ly_do_ffprobe(p)} — kiểm tệp còn trên máy "
+                        f"(ổ USB/ổ mạng/OneDrive «Luôn giữ trên thiết bị này») rồi dựng lại")
 
 
 _HW_KHOA_DUNG = set()        # khoá (codec|cỡ) của các nguồn đã bật hwaccel trong LỆNH đang dựng (1.2.19)
@@ -224,8 +260,14 @@ def cat_cua(ke_hoach, du_an, nguon):
         if dx and dx.get("giu"):
             return [{"src": int(s.get("src", 0)), "a": float(s["a"]), "b": float(s["b"])} for s in dx["giu"]]
     if nguon:
-        info = chung.ffprobe(nguon[0]) or {"dur": 10}
-        return [{"src": 0, "a": 0.0, "b": float(info["dur"])}]
+        info = chung.ffprobe(nguon[0]) or {}       # T2-13 (đợt 2): trước `or {"dur": 10}` → nguồn không đọc được thành video 10 s im lặng
+        try:
+            dur = float(info.get("dur") or 0)
+        except (TypeError, ValueError):
+            dur = 0.0
+        if dur <= 0:
+            raise _nguon_hong(nguon[0], "lấy thời lượng (chưa có cắt)")
+        return [{"src": 0, "a": 0.0, "b": dur}]
     return []
 
 
@@ -262,12 +304,54 @@ def _chuan_lut(du_an, lut_path):
     return ten
 
 
+def loc_can_bang(cb):
+    """1.2.24: cân màu da (nhân từng kênh R,G,B) CÓ GIỮ VÙNG SÁNG: y = x·g / (1 + (g−1)·(x/max)²) — vùng tối/trung nhân đủ g,
+    trắng vẫn trắng (không cháy như nhân thẳng: đo 17/11 hai clip tối 0090/0092 cháy sáng). cb = [gR, gG, gB] → chuỗi filter | ""."""
+    try:
+        g = [max(0.5, min(2.0, float(x))) for x in (cb or [])][:3]
+    except (TypeError, ValueError):
+        return ""
+    if len(g) != 3 or all(abs(x - 1) < 1e-3 for x in g):
+        return ""
+    bt = lambda k: f"'clip(val*{k:.4f}/(1+{k - 1:.4f}*pow(val/maxval,2)),minval,maxval)'"
+    return f"lutrgb=r={bt(g[0])}:g={bt(g[1])}:b={bt(g[2])}"
+
+
+def loc_lam_dep(ld):
+    """1.3.0: LÀM ĐẸP {muot 0..1, sang_da 0..1} → (chuỗi filter TRƯỚC split, có cần trộn) — người dùng chọn trong trình chỉnh sửa.
+    Mịn da = bilateral (giữ cạnh: mắt, tóc, răng nét) trộn với gốc theo độ mạnh; sáng da = gamma + hồng nhẹ vùng trung."""
+    if (ld or {}).get("_theo_mat"):                   # 1.4.2: nguồn đã được làm đẹp THEO MẶT (dung._lam_dep_truoc) — không làm toàn khung lần nữa
+        return 0.0, 0.0
+    try:
+        m = max(0.0, min(1.0, float((ld or {}).get("muot") or 0)))
+        s = max(0.0, min(1.0, float((ld or {}).get("sang_da") or 0)))
+    except (TypeError, ValueError, AttributeError):
+        return 0.0, 0.0
+    return m, s
+
+
 def bo_loc_mau(mv, lut_ten, vao, ra):
-    """mau_video {duong (LUT đã giải), cuong_do 0..1 (độ mạnh LUT), sang, tuong_phan, bao_hoa, am_lanh: −1..1 (am_lanh +ấm/−lạnh)}
-    → danh sách filter (ffmpeg chạy với cwd = cache để lut3d đọc tên ASCII). Không có gì → []."""
+    """mau_video {duong (LUT đã giải), cuong_do 0..1 (độ mạnh LUT), sang, tuong_phan, bao_hoa, am_lanh: −1..1 (am_lanh +ấm/−lạnh),
+    can_bang [gR,gG,gB] (1.2.24: cân màu da theo màu kênh, làm TRƯỚC LUT)}
+    → danh sách filter (ffmpeg chạy với cwd = cache để lut3d đọc tên ASCII). Không có gì → [].
+    1.2.24: nguồn có thể còn 10-bit (loc_mau_vao giu_bit) → cuối chuỗi đưa về yuv420p."""
     if not mv:
         return []
     fl, cur = [], vao
+    muot, sang_da = loc_lam_dep(mv.get("lam_dep"))
+    if muot > 0.001:
+        fl.append(f"{cur}split=2[ld0][ld1]")
+        tl = max(0.2, min(2.0, float(mv.get("_ti_le") or 1.0)))      # bản xem nhỏ → sigma không gian theo tỉ lệ khung
+        fl.append(f"[ld1]bilateral=sigmaS={max(1.0, (6 + 8 * muot) * tl):.2f}:sigmaR={0.06 + 0.06 * muot:.3f}[ld2]")
+        fl.append(f"[ld0][ld2]blend=all_mode=normal:all_opacity={0.4 + 0.5 * muot:.3f}[ldm]")
+        cur = "[ldm]"
+    if sang_da > 0.001:
+        fl.append(f"{cur}eq=gamma={1 + 0.1 * sang_da:.4f},colorbalance=rm={0.035 * sang_da:.4f}:bm={-0.01 * sang_da:.4f}[lds]")
+        cur = "[lds]"
+    cb = loc_can_bang(mv.get("can_bang"))
+    if cb:
+        fl.append(f"{cur}{cb}[mcb]")
+        cur = "[mcb]"
     cd = max(0.0, min(1.0, float(mv.get("cuong_do", 1.0))))
     if lut_ten and cd > 0.001:
         if cd >= 0.999:
@@ -288,18 +372,59 @@ def bo_loc_mau(mv, lut_ten, vao, ra):
         fl.append(f"{cur}{','.join(ch)}[mchinh]")
         cur = "[mchinh]"
     if not fl:
-        return []
-    fl.append(f"{cur}null{ra}")
+        return [f"{vao}format=yuv420p{ra}"]
+    fl.append(f"{cur}format=yuv420p{ra}")
     return fl
 
 
 # ======================================================================== base ====
-def _doan_nguon(nguon, cat, hw):
-    args = []; nhan = []
-    for k, s in enumerate(cat):
-        args += (_hwaccel_args(nguon[int(s.get("src", 0))]) if hw else []) + ["-ss", "%.4f" % s["a"], "-t", "%.4f" % (s["b"] - s["a"]), "-i", nguon[int(s.get("src", 0))]]
-        nhan.append(k)
-    return args, nhan
+# G-07 (1.2.23): base KHÔNG còn mở một input cho MỖI đoạn cat. Đoạn được gom thành LƯỢT ĐỌC (một input `-ss a0 -t … -i nguồn`
+# đọc tiến một khúc nguồn, các đoạn trong lượt tách bằng trim). Số input của một lệnh ≤ TOI_DA_INPUT_BASE (nguồn > 1080p:
+# TOI_DA_INPUT_BASE_LON) — mỗi input là một bộ giải mã chạy song song (RAM/VRAM) và vài trăm input làm dòng lệnh Windows vượt
+# 32 767 ký tự. Đoạn đảo thứ tự quá nhiều (không gom được) → dựng theo LÔ: mỗi lô ra tệp trung gian, lệnh cuối nối các lô.
+TOI_DA_INPUT_BASE = 24
+TOI_DA_INPUT_BASE_LON = 8
+_PX_LON = 1920 * 1080 * 1.1
+
+
+def _nhom_doan(cat, toi_da):
+    """đoạn cat (thứ tự thành phẩm) → lượt đọc [{"src","a0","b1","ds":[chỉ số đoạn]}]. Bắt đầu mỗi đoạn một lượt (≤ toi_da → y như
+    trước 1.2.23); quá toi_da → gộp cặp lượt KỀ NHAU cùng nguồn mà đoạn sau không bắt đầu sớm hơn đoạn trước kết thúc (đọc tiến, không
+    quay lại — không phải giữ khung chờ) và khoảng hở nhỏ nhất (đọc qua khoảng hở rẻ hơn mở thêm bộ giải mã). Hết cặp gộp được mà vẫn
+    quá → trả như vậy (người gọi dựng theo lô)."""
+    luot = [{"src": int(s.get("src", 0)), "a0": float(s["a"]), "b1": float(s["b"]), "ds": [k]} for k, s in enumerate(cat)]
+    while len(luot) > toi_da:
+        tot = None
+        for i in range(len(luot) - 1):
+            p, q = luot[i], luot[i + 1]
+            if p["src"] != q["src"]:
+                continue
+            b_p, a_q = float(cat[p["ds"][-1]]["b"]), float(cat[q["ds"][0]]["a"])
+            if a_q < b_p - 1e-6:
+                continue
+            if tot is None or a_q - b_p < tot[0]:
+                tot = (a_q - b_p, i)
+        if tot is None:
+            break
+        i = tot[1]; p, q = luot[i], luot[i + 1]
+        luot[i] = {"src": p["src"], "a0": p["a0"], "b1": max(p["b1"], q["b1"]), "ds": p["ds"] + q["ds"]}
+        del luot[i + 1]
+    return luot
+
+
+def _toi_da_input(kich_thuoc):
+    lon = any(float(w) * float(h) > _PX_LON for w, h in (kich_thuoc or {}).values())
+    return TOI_DA_INPUT_BASE_LON if lon else TOI_DA_INPUT_BASE
+
+
+def _doan_nguon(nguon, cat, hw, luot=None):
+    """→ (args input, luot): mỗi lượt đọc một `[-hwaccel] -ss a0 -t dài -i nguồn` (luot None → mỗi đoạn một lượt)"""
+    luot = luot if luot is not None else _nhom_doan(cat, len(cat) or 1)
+    args = []
+    for L in luot:
+        p = nguon[L["src"]]
+        args += (_hwaccel_args(p) if hw else []) + ["-ss", "%.4f" % L["a0"], "-t", "%.4f" % (L["b1"] - L["a0"]), "-i", p]
+    return args, luot
 
 
 def _bieu_thuc_cam(camera, W, H, fps, ke_hoach):
@@ -315,26 +440,49 @@ def _zmax(camera):
     return max([1.0] + [float(k.get("z", 1) or 1) for k in camera or []])
 
 
-def _chuoi_cat(nhan, W, H, fps, kich_thuoc, cat, hau_to="", zmax=1.0, nguon=None):
-    """filter: từng input → cắt tỉ lệ (cover) + [lọc màu vào: HDR→SDR / 10-bit→8-bit (1.2.21, chung.loc_mau_vao)] + scale chung (ma trận BT.709)
-    → concat → [cat<hau_to>]. Cỡ chung = cover của nguồn đầu nhưng KHÔNG lớn hơn W×H×zmax (camera zoom lớn nhất): nguồn 4K mà không zoom
-    thì thu thẳng về khổ ra (đỡ một lần scale khổ lớn — nguồn HEVC 1728×3072 nhanh hơn rõ)."""
+def _co_cat(W, H, kich_thuoc, cat, zmax=1.0):
+    """cỡ chung các đoạn sau cắt = cover của nguồn đầu nhưng KHÔNG lớn hơn W×H×zmax (camera zoom lớn nhất): nguồn 4K mà không zoom
+    thì thu thẳng về khổ ra (đỡ một lần scale khổ lớn — nguồn HEVC 1728×3072 nhanh hơn rõ)"""
     sw, sh = kich_thuoc.get(int(cat[0].get("src", 0)), (W, H))
     s = max(W / sw, H / sh)
     cw, ch = W / s, H / s
     if cw > W * zmax:
         cw, ch = W * zmax, H * zmax
-    cw, ch = int(round(cw)) // 2 * 2, int(round(ch)) // 2 * 2
-    fl = []
-    for k in nhan:
+    return int(round(cw)) // 2 * 2, int(round(ch)) // 2 * 2
+
+
+def _chuoi_cat(luot, W, H, fps, kich_thuoc, cat, hau_to="", zmax=1.0, nguon=None, i0=0, giu_bit=False, khu_nhay=False):
+    """filter: từng lượt đọc (input i0 + j) → [split + trim từng đoạn] → cắt tỉ lệ (cover) + [lọc màu vào: HDR→SDR / 10-bit→8-bit
+    (1.2.21, chung.loc_mau_vao)] + scale chung (ma trận BT.709) → concat theo thứ tự cat → [cat<hau_to>].
+    Lượt một đoạn = đúng chuỗi trước 1.2.23. Trim theo giây TỪ a0 của lượt (input đã -ss a0 nên mốc 0 = a0)."""
+    cw, ch = _co_cat(W, H, kich_thuoc, cat, zmax)
+    fl, nhan = [], []
+    for j, L in enumerate(luot):
         lm = ""
         if nguon:
             try:
-                lm = chung.loc_mau_vao(_info(nguon[int(cat[k].get("src", 0))]))
+                lm = chung.loc_mau_vao(_info(nguon[L["src"]]), giu_bit=giu_bit)
             except Exception:
                 lm = ""
-        fl.append(f"[{k}:v]setpts=PTS-STARTPTS,fps={fps},crop=w='min(iw,ih*{W}/{H})':h='min(ih,iw*{H}/{W})',"
-                  + (lm + "," if lm else "") + f"scale={cw}:{ch}:flags=bicubic:out_color_matrix=bt709,setsar=1[c{k}{hau_to}]")
+        tron = ""
+        if khu_nhay and nguon:                              # 1.4.2: AI chọn khử nháy đèn — nguồn ≈ 2× fps ra thì trộn 2 khung liền nhau
+            try:
+                if float(_info(nguon[L["src"]]).get("fps") or 0) >= 1.8 * float(fps):
+                    tron = "tmix=frames=2,"
+            except Exception:
+                tron = ""
+        duoi = (f"setpts=PTS-STARTPTS,{tron}fps={fps},crop=w='min(iw,ih*{W}/{H})':h='min(ih,iw*{H}/{W})',"
+                + (lm + "," if lm else "") + f"scale={cw}:{ch}:flags=bicubic:out_color_matrix=bt709,setsar=1")
+        ds = L["ds"]
+        if len(ds) == 1:
+            fl.append(f"[{i0 + j}:v]{duoi}[c{ds[0]}{hau_to}]")
+        else:
+            fl.append(f"[{i0 + j}:v]split={len(ds)}" + "".join(f"[r{k}{hau_to}]" for k in ds))
+            for k in ds:
+                a, b = float(cat[k]["a"]) - L["a0"], float(cat[k]["b"]) - L["a0"]
+                fl.append(f"[r{k}{hau_to}]trim=start={a:.6f}:end={b:.6f},{duoi}[c{k}{hau_to}]")
+        nhan += ds
+    nhan = sorted(nhan)
     if len(nhan) == 1:
         fl.append(f"[c{nhan[0]}{hau_to}]null[cat{hau_to}]")
     else:
@@ -363,7 +511,7 @@ def _alpha_cua(ke_hoach):
 def _chuoi_alpha(args, ia, alpha, alpha_a, alpha_dur, cat, nhan, W, H, fps, kich_thuoc, cam, zmax=1.0):
     """rãnh alpha (giây gốc của proxy) → cắt theo cat + camera như hình → [alp] (gray, W×H, dòng thời gian thành phẩm)"""
     args += ["-i", alpha]
-    cw, ch = _chuoi_cat(nhan, W, H, fps, kich_thuoc, cat, zmax=zmax)[1]
+    cw, ch = _co_cat(W, H, kich_thuoc, cat, zmax)
     dn = float(alpha_dur or max(s["b"] for s in cat) + 1)
     fl = [f"[{ia}:v]fps={fps},tpad=start_duration={alpha_a:.4f}:start_mode=add:color=black,"
           f"tpad=stop_duration={dn:.3f}:stop_mode=add:color=black,split={len(cat)}" + "".join(f"[as{k}]" for k in range(len(cat)))]
@@ -383,7 +531,8 @@ def khoa_base(du_an, ke_hoach):
     mv = ke_hoach.get("mau_video") or None
     return chung.bam({"cat": cat, "camera": ke_hoach.get("camera") or [], "nen_moi": ke_hoach.get("nen_moi") or [],
                       "nguon": [chung.bam(p) for p in nguon], "W": W, "H": H, "fps": fps, "alpha": chung.bam(alpha) if alpha else None,
-                      "mau": (dict(mv, duong=chung.bam(mv.get("duong")) if mv.get("duong") else None) if mv else None), "v": 7,
+                      "mau": (dict(mv, duong=chung.bam(mv.get("duong")) if mv.get("duong") else None) if mv else None), "v": 8,
+                      "khu_nhay": bool((ke_hoach.get("xuat") or {}).get("khu_nhay")),            # 1.4.2: khử nháy nằm trong base
                       "qd_cam": (ke_hoach.get("quyet_dinh") or {}).get("camera")})   # R4b: ease camera mặc định của kênh nằm trong base → đổi là dựng lại
 
 
@@ -423,51 +572,53 @@ def dung_base(du_an, ke_hoach, ctx=None, lam_moi=False):
     if mv and mv.get("duong") and not lut_ten:
         chung.log(du_an, f"chỉnh màu: không đọc được LUT {mv.get('duong')} → chỉ chỉnh sáng/tương phản/bão hoà")
     moc_key = [f0 / fps for f0, _ in chia_doan(cat, fps)[1:]]
+    toi_da = _toi_da_input(kich_thuoc)
+    luot = _nhom_doan(cat, toi_da)
+    zmax = _zmax(camera)
+    tep_lo = []                                             # G-07: dựng theo lô (đoạn đảo thứ tự quá nhiều) → tệp trung gian
+    if len(luot) > toi_da:
+        tep_lo = _dung_lo_base(du_an, nguon, cat, luot, toi_da, W, H, fps, kich_thuoc, zmax, ra)
 
     def lenh(hw, enc):
-        args, nhan = _doan_nguon(nguon, cat, hw)
-        fl, _ = _chuoi_cat(nhan, W, H, fps, kich_thuoc, cat, zmax=_zmax(camera), nguon=nguon)
+        if tep_lo:
+            args = []
+            for f, _ in tep_lo:
+                args += ["-i", f]
+            fl = [f"[{i}:v]setpts=PTS-STARTPTS,setsar=1[l{i}]" for i in range(len(tep_lo))]
+            fl.append("".join(f"[l{i}]" for i in range(len(tep_lo))) + f"concat=n={len(tep_lo)}:v=1:a=0[cat]")
+            n_in = len(tep_lo)
+        else:
+            args, _ = _doan_nguon(nguon, cat, hw, luot)
+            fl, _ = _chuoi_cat(luot, W, H, fps, kich_thuoc, cat, zmax=zmax, nguon=nguon, giu_bit=bool(mv),
+                               khu_nhay=bool((ke_hoach.get("xuat") or {}).get("khu_nhay")))
+            n_in = len(luot)
         cam = _bieu_thuc_cam(camera, W, H, fps, ke_hoach)
         fl.append(f"[cat]{cam}[cam0]")
         mau_fl = bo_loc_mau(mv, lut_ten, "[cam0]", "[cam]")
         fl += mau_fl if mau_fl else ["[cam0]null[cam]"]
         cuoi = "[cam]"
-        n_in = len(nhan)
         # ---- nen_moi (tách người): rãnh alpha tính trước trên proxy (đoạn giây gốc [a, a+dài]) → đệm đen cho đủ dòng thời gian gốc
-        nm = nen_moi[0] if nen_moi else None
-        if nm and alpha and os.path.isfile(alpha):
-            fl += _chuoi_alpha(args, n_in, alpha, alpha_a, alpha_dur, cat, nhan, W, H, fps, kich_thuoc, cam, zmax=_zmax(camera))
+        # G-09 (1.2.23): MỖI mục nen_moi một nền riêng, chồng trong đúng khoảng của mục đó (trước: mọi khoảng dùng nền của mục đầu)
+        nms = [x for x in nen_moi if isinstance(x, dict)]
+        if nms and alpha and os.path.isfile(alpha):
+            fl += _chuoi_alpha(args, n_in, alpha, alpha_a, alpha_dur, cat, list(range(len(cat))), W, H, fps, kich_thuoc, cam, zmax=zmax)
             n_in += 1
-            nen = nm.get("nen") or {}
-            kieu = nen.get("kieu", "mau"); gt = nen.get("gia_tri", "#0E0E12")
-            fl.append("[cam]split=3[fg][fg2][goc]")
-            p_nen = nen.get("duong") if nen.get("duong") and os.path.isfile(str(nen.get("duong"))) else (ctx.tai_nguyen(gt) if ctx is not None else None)
-            if kieu == "mo":
-                mo = float(nen.get("mo", 0.3)); sig = max(2, int(mo * 24))
-                fl.append(f"[fg2]scale=iw/8:ih/8,gblur=sigma={sig},scale={W}:{H},eq=brightness=-0.15[bg]")
-            elif kieu == "gradient":
-                ms = gt if isinstance(gt, list) else [gt, "#000000"]
-                c0 = str(ms[0]).lstrip("#")[:6]; c1 = str(ms[-1]).lstrip("#")[:6]
-                fl.append(f"[fg2]nullsink;gradients=s={W}x{H}:c0=0x{c0}:c1=0x{c1}:x0=0:y0=0:x1=0:y1={H}:r={fps}:d={tong:.3f}[bg]")
-            elif kieu in ("anh", "video", "kho") and p_nen:
-                if kieu == "anh" or p_nen.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-                    args += ["-loop", "1", "-framerate", str(int(fps)), "-i", p_nen]
-                else:
-                    args += ["-stream_loop", "-1", "-i", p_nen]
-                ib = n_in; n_in += 1
-                fl.append(f"[fg2]nullsink;[{ib}:v]crop=w='min(iw,ih*{W}/{H})':h='min(ih,iw*{H}/{W})',scale={W}:{H},fps={fps},setsar=1,trim=0:{tong:.3f}[bg]")
-            else:
-                c = str(gt).lstrip("#")[:6] if isinstance(gt, str) else "0E0E12"
-                fl.append(f"[fg2]nullsink;color=c=0x{c}:s={W}x{H}:r={fps}:d={tong:.3f}[bg]")
-            fl.append("[fg][alp]alphamerge[fga]")
-            fl.append("[bg][fga]overlay=format=auto[ghep]")
-            bat = "+".join(f"between(t,{float(x.get('t0', 0)):.3f},{float(x.get('t1', tong)):.3f})" for x in nen_moi)
-            fl.append(f"[goc][ghep]overlay=format=auto:enable='{bat}'[nm]")
-            cuoi = "[nm]"
+            mo_i = [i for i, x in enumerate(nms) if (x.get("nen") or {}).get("kieu", "mau") == "mo"]
+            fl.append(f"[cam]split={2 + len(mo_i)}[fg][goc]" + "".join(f"[fg2_{i}]" for i in mo_i))
+            fl.append("[fg][alp]alphamerge" + ("[fga]" if len(nms) == 1 else f",split={len(nms)}" + "".join(f"[fga{i}]" for i in range(len(nms)))))
+            hien = "[goc]"
+            for i, nm in enumerate(nms):
+                bg, n_in = _nen_moi_bg(nm, i, args, n_in, W, H, fps, tong, ctx)
+                fl += bg
+                fga = "[fga]" if len(nms) == 1 else f"[fga{i}]"
+                fl.append(f"[bg{i}]{fga}overlay=format=auto[ghep{i}]")
+                fl.append(f"{hien}[ghep{i}]overlay=format=auto:enable='between(t,{float(nm.get('t0', 0)):.3f},{float(nm.get('t1', tong)):.3f})'[nm{i}]")
+                hien = f"[nm{i}]"
+            cuoi = hien
         fl.append(f"{cuoi}scale=flags=bicubic:out_color_matrix=bt709:out_range=tv,format=yuv420p[vout]")
         kf = ["-force_key_frames", ",".join("%.6f" % t for t in moc_key)] if moc_key else []
         return [chung.duong("ffmpeg"), "-v", "error", "-y", "-nostdin"] + args + ["-filter_complex", ";".join(fl), "-map", "[vout]", "-an",
-                "-t", "%.4f" % tong] + ma_hoa_args(enc) + chung.MAU_RA_BT709 + kf + ["-movflags", "+faststart", tam]
+                "-t", "%.4f" % tong] + ma_hoa_args(enc, W=W, H=H, fps=fps) + chung.MAU_RA_BT709 + kf + ["-movflags", "+faststart", tam]
 
     try:
         _chay_co_du_phong(lenh, du_an, "base", cwd=cache, dur=tong)
@@ -476,12 +627,78 @@ def dung_base(du_an, ke_hoach, ctx=None, lam_moi=False):
             raise RuntimeError(f"base dựng ra không đủ thời lượng ({inf.get('dur')}s / {tong:.2f}s) — ổ đầy hoặc ffmpeg bị ngắt")
         os.replace(tam, ra)
     finally:
-        try:
-            if os.path.exists(tam):
-                os.remove(tam)
-        except OSError:
-            pass
+        for f in [tam] + [f for f, _ in tep_lo]:
+            try:
+                if os.path.exists(f):
+                    os.remove(f)
+            except OSError as ex:
+                chung.log(du_an, f"base: không xoá được tệp tạm {os.path.basename(f)} ({ex}) — lần mở việc sau dọn")
     return ra
+
+
+def _nen_moi_bg(nm, i, args, n_in, W, H, fps, tong, ctx):
+    """một mục nen_moi → (filter ra [bg<i>] W×H dài tong, n_in mới). Kiểu "mo" đọc [fg2_<i>] (khung đã camera) do người gọi tách sẵn;
+    ảnh/video thêm input vào args."""
+    nen = nm.get("nen") or {}
+    kieu = nen.get("kieu", "mau"); gt = nen.get("gia_tri", "#000000")      # 1.4.2 (L05-13): dự phòng trung tính (cong_thuc bắt buộc màu)
+    p_nen = nen.get("duong") if nen.get("duong") and os.path.isfile(str(nen.get("duong"))) else (ctx.tai_nguyen(gt) if ctx is not None else None)
+    if kieu == "mo":
+        mo = float(nen.get("mo", 0.3))
+        # 1.2.22: độ mờ + độ tối theo quyết định kênh/công thức (mo_sigma, toi) — trước hàn 24×mo và −0.15, bỏ qua kênh
+        sig = max(1, int(float(nen["mo_sigma"]) / 8)) if nen.get("mo_sigma") is not None else max(2, int(mo * 24))
+        toi = float(nen["toi"]) if nen.get("toi") is not None else 0.0     # 1.4.2 (L05-13): không tự làm tối nền — AI/kênh ghi `toi` nếu muốn
+        return [f"[fg2_{i}]scale=iw/8:ih/8,gblur=sigma={sig},scale={W}:{H},eq=brightness={-toi:.3f}[bg{i}]"], n_in
+    if kieu == "gradient":
+        ms = gt if isinstance(gt, list) else [gt, "#000000"]
+        c0 = str(ms[0]).lstrip("#")[:6]; c1 = str(ms[-1]).lstrip("#")[:6]
+        return [f"gradients=s={W}x{H}:c0=0x{c0}:c1=0x{c1}:x0=0:y0=0:x1=0:y1={H}:r={fps}:d={tong:.3f}[bg{i}]"], n_in
+    if kieu in ("anh", "video", "kho") and p_nen:
+        if kieu == "anh" or p_nen.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+            args += ["-loop", "1", "-framerate", str(int(fps)), "-i", p_nen]
+        else:
+            args += ["-stream_loop", "-1", "-i", p_nen]
+        return [f"[{n_in}:v]crop=w='min(iw,ih*{W}/{H})':h='min(ih,iw*{H}/{W})',scale={W}:{H},fps={fps},setsar=1,trim=0:{tong:.3f}[bg{i}]"], n_in + 1
+    c = str(gt).lstrip("#")[:6] if isinstance(gt, str) else "000000"
+    return [f"color=c=0x{c}:s={W}x{H}:r={fps}:d={tong:.3f}[bg{i}]"], n_in
+
+
+def _dung_lo_base(du_an, nguon, cat, luot, toi_da, W, H, fps, kich_thuoc, zmax, ra):
+    """G-07: lượt đọc vẫn > toi_da sau khi gộp (đoạn đảo thứ tự / nhảy nguồn liên tục) → chia các lượt (theo thứ tự thành phẩm) thành lô
+    ≤ toi_da input; mỗi lô dựng phần [cat] (cắt + cover + màu vào + scale, CHƯA camera) ra tệp trung gian gần không mất (libx264 crf 10,
+    luôn CPU — tệp tạm, không cần nhanh hơn tệp thật); lệnh base cuối nối các lô rồi mới camera/màu/nền mới trên dòng thời gian liền.
+    → [(tệp lô, giây)] (người gọi xoá). Lỗi lô → RuntimeError có câu tiếng Việt."""
+    lo = [luot[i:i + toi_da] for i in range(0, len(luot), toi_da)]
+    chung.log(du_an, f"base: {len(cat)} đoạn cắt cần {len(luot)} lượt đọc nguồn (> {toi_da}) → dựng {len(lo)} lô trung gian rồi nối")
+    ra_lo = []
+    try:
+        for i, ds_luot in enumerate(lo):
+            ds = [k for L in ds_luot for k in L["ds"]]
+            cat_lo = [cat[k] for k in ds]
+            dai = sum(float(s["b"]) - float(s["a"]) for s in cat_lo)
+            luot_lo = [dict(L, ds=[ds.index(k) for k in L["ds"]]) for L in ds_luot]
+            f = ra[:-4] + f".lo{i}.{os.getpid()}.tmp.mkv"
+            ra_lo.append((f, dai))
+
+            def lenh_lo(hw, enc, luot_lo=luot_lo, cat_lo=cat_lo, f=f, dai=dai):
+                args, _ = _doan_nguon(nguon, cat_lo, hw, luot_lo)
+                fl, _ = _chuoi_cat(luot_lo, W, H, fps, kich_thuoc, cat_lo, zmax=zmax, nguon=nguon)
+                fl.append("[cat]format=yuv420p[vout]")
+                return [chung.duong("ffmpeg"), "-v", "error", "-y", "-nostdin"] + args + [
+                    "-filter_complex", ";".join(fl), "-map", "[vout]", "-an", "-t", "%.4f" % dai, "-c:v", "libx264", "-preset", "veryfast",
+                    "-crf", "10", "-pix_fmt", "yuv420p"] + chung.MAU_RA_BT709 + [f]
+            _chay_co_du_phong(lenh_lo, du_an, f"base lô {i + 1}/{len(lo)}", dur=dai)
+            if not base_hop_le(f, dai, fps):
+                inf = chung.ffprobe(f) or {}
+                raise RuntimeError(f"base lô {i + 1}/{len(lo)} dựng ra không đủ thời lượng ({inf.get('dur')}s / {dai:.2f}s) — ổ đầy hoặc ffmpeg bị ngắt")
+    except BaseException:
+        for f, _ in ra_lo:
+            try:
+                if os.path.exists(f):
+                    os.remove(f)
+            except OSError:
+                pass
+        raise
+    return ra_lo
 
 
 def dung_alpha_tl(du_an, ke_hoach, alpha):
@@ -520,7 +737,9 @@ def nguon_am_cua(ke_hoach, du_an, nguon):
     cache = os.path.join(du_an, "cache") if du_an else None
     for p in nguon:
         inf = chung.ffprobe(p)
-        if not inf or not inf.get("co_am"):
+        if not inf:                                 # T2-13 (đợt 2): trước coi như "không có tiếng" → thành phẩm câm im lặng
+            raise _nguon_hong(p, "tách âm")
+        if not inf.get("co_am"):
             ra.append(None); continue
         if cache:
             os.makedirs(cache, exist_ok=True)
@@ -546,14 +765,37 @@ def dung_am(du_an, ke_hoach, ctx=None):
     tong = sum(s["b"] - s["a"] for s in cat)
     nam = nguon_am_cua(ke_hoach, du_an, nguon)
     am = ke_hoach.get("am") or {}
-    key = chung.bam({"am": am, "cat": cat, "nguon": [chung.bam(p) if p else None for p in nam], "tong": round(tong, 4),
-                     "qd": (ke_hoach.get("quyet_dinh") or {}).get("am") or {}, "v": 4, "am_phien": getattr(_am, "PHIEN", 1)})   # 1.2.21: mức âm theo quyết định kênh → đổi là trộn lại
+    # X-LOIDOC (1.2.23): tệp lời đọc tạo lại CÙNG đường dẫn (Giọng nói AI ghi đè) → nội dung đổi mà công thức không đổi; băm theo cỡ + giờ sửa
+    ld_tep = []
+    for x in (am.get("loi_doc") if isinstance(am.get("loi_doc"), list) else []):
+        try:
+            st_ = os.stat(x.get("duong")) if isinstance(x, dict) and x.get("duong") else None
+            ld_tep.append([st_.st_size, int(st_.st_mtime)] if st_ else None)
+        except (OSError, TypeError, ValueError):
+            ld_tep.append(None)
+    key = chung.bam({"am": {k: v for k, v in am.items() if k != "_do"}, "cat": cat, "nguon": [chung.bam(p) if p else None for p in nam], "tong": round(tong, 4),
+                     "qd": (ke_hoach.get("quyet_dinh") or {}).get("am") or {}, "v": 4, "am_phien": getattr(_am, "PHIEN", 1),
+                     **({"loi_doc_tep": ld_tep} if ld_tep else {})})   # 1.2.21: mức âm theo quyết định kênh → đổi là trộn lại · _do (số đo của lần trộn trước) không vào khoá
     ra = os.path.join(du_an, "cache", f"am-tp-{key}.m4a")
     if os.path.isfile(ra) and os.path.getsize(ra) > 500:
         return ra
     inputs, fl, mp = _am.bo_loc_am(ke_hoach, cat, nam, getattr(ctx, "kho", None), bat_dau_input=0, du_an=du_an, tong_dai=tong)
     if not mp:
         return None
+    # 1.3.0 (N4): nhạc lặp vô hạn (-stream_loop -1) + apad làm ffmpeg có lúc đạt 100 % rồi KHÔNG thoát (treo tới hạn 300 s).
+    # Chặn ở hai đầu: mỗi đầu vào lặp chỉ đọc tối đa tong + 3 s, và nhánh ra cắt đúng tong (atrim) → đồ thị lọc tự kết thúc.
+    inputs2, i = [], 0
+    while i < len(inputs):
+        inputs2.append(inputs[i])
+        if inputs[i] == "-stream_loop" and i + 1 < len(inputs) and str(inputs[i + 1]) == "-1":
+            inputs2 += ["-1", "-t", "%.3f" % (tong + 3)]
+            i += 2
+            continue
+        i += 1
+    inputs = inputs2
+    if mp.startswith("[") and mp.endswith("]"):
+        fl = fl + f";{mp}atrim=0:{tong:.4f},asetpts=N/SR/TB[_am_cuoi]"
+        mp = "[_am_cuoi]"
     cmd = [chung.duong("ffmpeg"), "-v", "error", "-y", "-nostdin"] + inputs + ["-filter_complex", fl, "-map", mp, "-c:a", "aac", "-b:a", "192k",
                                                                               "-t", "%.4f" % tong, ra + ".tmp.m4a"]
     ma, err = _chay(cmd, du_an, "trộn âm", dur=tong)
@@ -564,15 +806,38 @@ def dung_am(du_an, ke_hoach, ctx=None):
 
 
 # ======================================================================== đoạn: dựng ====
+def _ffc_duong(p):
+    """G-12 (1.2.23): đường dẫn → token ffconcat trong nháy đơn, thoát dấu ' theo cú pháp ffmpeg (đóng nháy, \\', mở lại) — thư mục
+    dự án / tài khoản có dấu nháy (thư mục Video's Studio, O'Neil) trước đây làm mọi khúc và bước nối lỗi"""
+    return "'" + str(p).replace("\\", "/").replace("'", "'\\''") + "'"
+
+
+def _ffc_token(s):
+    """token ffconcat (như av_get_token của ffmpeg): '…' giữ nguyên bên trong, \\x = x, còn lại giữ nguyên → chuỗi đường dẫn"""
+    ra, i, n = [], 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n:
+            ra.append(s[i + 1]); i += 2
+        elif c == "'":
+            j = s.find("'", i + 1)
+            if j < 0:
+                ra.append(s[i + 1:]); break
+            ra.append(s[i + 1:j]); i = j + 1
+        else:
+            ra.append(c); i += 1
+    return "".join(ra).strip()
+
+
 def _doc_ffconcat(p):
-    """→ [(png tuyệt đối, giay)] (bỏ dòng lặp cuối không có duration)"""
+    """→ [(png tuyệt đối, giay)] (bỏ dòng lặp cuối không có duration). G-12: đọc đúng token có dấu nháy đã thoát."""
     goc = os.path.dirname(os.path.abspath(p))
     muc, cur = [], None
     with open(p, encoding="utf-8") as f:
         for d in f:
             d = d.strip()
             if d.startswith("file "):
-                cur = d[5:].strip().strip("'\"")
+                cur = _ffc_token(d[5:].strip())
             elif d.startswith("duration ") and cur is not None:
                 f_ = cur if os.path.isabs(cur) else os.path.join(goc, cur)
                 muc.append((f_, float(d[9:]))); cur = None
@@ -594,8 +859,8 @@ def _cat_ffconcat(sp, w0, w1, thu_muc):
             break
     if not ra:
         return None
-    noi_dung = "ffconcat version 1.0\n" + "".join("file '%s'\nduration %.6f\n" % (f.replace("\\", "/"), d) for f, d in ra) + \
-        "file '%s'\n" % ra[-1][0].replace("\\", "/")
+    noi_dung = "ffconcat version 1.0\n" + "".join("file %s\nduration %.6f\n" % (_ffc_duong(f), d) for f, d in ra) + \
+        "file %s\n" % _ffc_duong(ra[-1][0])
     p = os.path.join(thu_muc, "c-%s.ffconcat" % chung.bam(noi_dung))
     if not os.path.isfile(p):
         with open(p, "w", encoding="utf-8") as fh:
@@ -611,7 +876,8 @@ def _flash_filters(ke_hoach, tong, s0=0.0, s1=None):
         if c.get("kieu") != "flash":
             continue
         t = float(c.get("t", 0)); dai = max(0.05, float(c.get("dai", 0.2)))
-        d1 = dai * 0.3; d2 = dai * 0.7; st = max(0.0, t - d1)
+        len_ = float(c["len"]) if c.get("len") is not None else 0.3          # 1.2.22: tỉ lệ sáng lên / tắt dần do AI/kênh ghi (cong_thuc bắt buộc)
+        d1 = dai * len_; d2 = dai * (1 - len_); st = max(0.0, t - d1)
         if t + d2 > tong or t <= 0 or t + d2 < s0 or st > s1:
             continue
         st -= s0; tl = t - s0
@@ -661,6 +927,10 @@ def _truc_tiep_filter(it, idx, tt, W, H, fps, args):
           f"scale={w}:{h}:force_original_aspect_ratio={'increase' if cover else 'decrease'}:flags=bicubic"]
     if cover:
         ch.append(f"crop={w}:{h}")
+    truoc_mau = []
+    mau = it.get("mau") if isinstance(it.get("mau"), dict) else None
+    if mau and mau.get("lut") and it["loai_nguon"] != "anh":      # 1.2.24: LUT màu kênh cho lớp video (ap_lop_video / ap_mau)
+        truoc_mau, ch = ch, []
     het_vao = tt["bd"] < tt["dv"]
     co_ra = tt["dr"] > 0 and tt["skip"] + tt["L"] > tt["dai"] - tt["dr"] - 1e-6
     st_ra = max(0.0, tt["dai"] - tt["dr"] - tt["bd"])
@@ -683,7 +953,7 @@ def _truc_tiep_filter(it, idx, tt, W, H, fps, args):
             ch.append(f"fade=t=in:st=0:d={tt['dv'] - tt['bd']:.4f}:color={neutral}")
         if co_ra:
             ch.append(f"fade=t=out:st={st_ra:.4f}:d={tt['dr']:.4f}:color={neutral}")
-    ch.append(f"trim=start={tt['skip'] - tt['bd']:.4f}:duration={tt['L']:.4f}")
+    ch.append(f"trim=start={tt['skip'] - tt['bd']:.4f}:duration={tt['L'] + 1.0 / fps:.4f}")   # 1.4.2: dư 1 khung — `enable` của overlay vẫn chặn phần thừa
     ch.append("setpts=PTS-STARTPTS")
     if mode != "normal":
         if (vx0, vy0, vx1, vy1) != (x, y, x + w, y + h):          # blend cần cùng cỡ: bỏ phần ngoài khung
@@ -692,8 +962,42 @@ def _truc_tiep_filter(it, idx, tt, W, H, fps, args):
             x, y, w, h = vx0, vy0, cw_, ch_
         ch.append(f"tpad=start_duration={tt['off']:.4f}:color={neutral}")
     else:
-        ch.append(f"setpts=PTS+{tt['off']:.5f}/TB")
+        # 1.4.2 (lộ nền 1 khung ở ranh khúc — đo 30/11: 5/13 ranh): off/TB bị ffmpeg cắt cụt (5,43333×30 = 162,9999 → 162) nên lớp tới
+        # sớm 1 khung và hết trước khung cuối của khúc → overlay eof_action=pass cho nền lọt qua. Làm tròn tới khung gần nhất.
+        ch.append(f"setpts=PTS+round({tt['off']:.6f}/TB)")
+    if truoc_mau:
+        cd = max(0.0, min(1.0, float(mau.get("cd", 1.0))))
+        fl = [f"[{idx}:v]" + ",".join(truoc_mau) + f"[tp{idx}]"]
+        if cd >= 0.999:
+            fl.append(f"[tp{idx}]lut3d=file={mau['lut']}:interp=tetrahedral[tq{idx}]")
+        else:
+            fl += [f"[tp{idx}]split=2[tpa{idx}][tpb{idx}]", f"[tpb{idx}]lut3d=file={mau['lut']}:interp=tetrahedral[tpc{idx}]",
+                   f"[tpa{idx}][tpc{idx}]blend=all_mode=normal:all_opacity={cd:.3f}[tq{idx}]"]
+        fl.append(f"[tq{idx}]" + ",".join(ch) + f"[tt{idx}]")
+        return fl, f"[tt{idx}]", (x, y, w, h, mode)
     return [f"[{idx}:v]" + ",".join(ch) + f"[tt{idx}]"], f"[tt{idx}]", (x, y, w, h, mode)
+
+
+def _sprite_hoa_tron(it, idx, v, W, H):
+    """G-03 (1.2.23): sprite RGBA của lớp hoà trộn (anim/bo/viền/bóng — không dựng thẳng được) → trộn với nền theo chế độ:
+    kết quả = nền·(1−α) + blend(nền, sprite)·α (α = alpha sprite, đã gồm độ mờ/opacity anim). Sprite đệm trong suốt từ 0 tới off để blend
+    khớp khung với nền; chỉ phần sprite nằm trong khung. Ngoài khung hoàn toàn → bỏ input (nullsink) giữ đúng chỉ số."""
+    mode = HOA_TRON.get(it["ht"], "normal")
+    x, y, w, h = int(it["x"]), int(it["y"]), int(it["w"]), int(it["h"])
+    vx0, vy0, vx1, vy1 = max(0, x), max(0, y), min(W, x + w), min(H, y + h)
+    if vx1 - vx0 < 1 or vy1 - vy0 < 1:
+        return [f"[{idx}:v]nullsink", f"{v}null[v{idx}]"]
+    cw, ch = vx1 - vx0, vy1 - vy0
+    en = f"enable='between(t,{it['off']:.5f},{it['het']:.5f})'"
+    return [f"[{idx}:v]setpts=PTS-STARTPTS,format=rgba,crop={cw}:{ch}:{vx0 - x}:{vy0 - y},"
+            f"tpad=start_duration={it['off']:.5f}:color=black@0,split=2[sa{idx}][sb{idx}]",
+            f"[sb{idx}]alphaextract[sl{idx}]",
+            f"[sa{idx}]format=gbrp[sc{idx}]",
+            f"{v}split=2[va{idx}][vb{idx}]",
+            f"[vb{idx}]crop={cw}:{ch}:{vx0}:{vy0},format=gbrp[vc{idx}]",
+            f"[vc{idx}][sc{idx}]blend=all_mode={mode}:shortest=0:repeatlast=1,format=rgba[vd{idx}]",
+            f"[vd{idx}][sl{idx}]alphamerge[ve{idx}]",
+            f"[va{idx}][ve{idx}]overlay=x={vx0}:y={vy0}:format=rgb:eof_action=pass:{en}[v{idx}]"]
 
 
 def chuan_bi_khuc(du_an, ke_hoach, base, f0, f1, lop_ds, enc, chat_luong="that", alpha_tl=None):
@@ -706,6 +1010,8 @@ def chuan_bi_khuc(du_an, ke_hoach, base, f0, f1, lop_ds, enc, chat_luong="that",
     tong = float(ke_hoach.get("_tong") or ke_hoach.get("dur") or 0) or s1
     thu_muc = os.path.join(du_an, "cache", "khuc"); os.makedirs(thu_muc, exist_ok=True)
     co_alpha = bool(alpha_tl) and os.path.isfile(alpha_tl)
+    mv = ke_hoach.get("mau_video") if isinstance(ke_hoach.get("mau_video"), dict) else None
+    lut_lop = _chuan_lut(du_an, mv.get("duong")) if (mv and mv.get("duong")) else None
     items = []
     for s in lop_ds:
         if not s:
@@ -722,12 +1028,18 @@ def chuan_bi_khuc(du_an, ke_hoach, base, f0, f1, lop_ds, enc, chat_luong="that",
                       "file_bam": chung.bam(s["file"]), "tt": {k: round(v, 5) for k, v in tt.items()}}
                 if sn:
                     it["sn"] = True
+                ap = s.get("ap_mau")                       # 1.2.24: lớp video nhận LUT màu kênh khi mau_video.ap_lop_video hoặc lớp ap_mau
+                if lut_lop and s.get("loai_nguon") != "anh" and (ap is True or (ap is None and mv.get("ap_lop_video"))):
+                    it["s"]["mau"] = {"lut": lut_lop, "cd": round(float(mv.get("cuong_do", 1.0) if mv.get("cuong_do") is not None else 1.0), 3)}
                 items.append(it)
         else:
             w0, w1 = max(t0, s0), min(t1 + 0.5 / fps, s1)
             p = _cat_ffconcat(s, w0, w1, thu_muc)
             if p:
                 it = {"loai": "sprite", "concat": p, "x": int(s["x"]), "y": int(s["y"]), "off": round(w0 - s0, 5), "het": round(w1 - s0, 5)}
+                ht = s.get("hoa_tron")
+                if ht and ht != "normal" and ht in HOA_TRON:      # G-03: sprite lớp hoà trộn → trộn theo chế độ (khoá cũ của sprite thường giữ nguyên)
+                    it["ht"] = ht; it["w"] = int(s.get("w") or W); it["h"] = int(s.get("h") or H)
                 if sn:
                     it["sn"] = True; it["w"] = int(s.get("w") or W); it["h"] = int(s.get("h") or H)
                 items.append(it)
@@ -754,6 +1066,16 @@ def chuan_bi_khuc(du_an, ke_hoach, base, f0, f1, lop_ds, enc, chat_luong="that",
     return k, {"items": items, "fx": fx, "W": W, "H": H, "fps": fps, "s0": s0, "s1": s1, "n": f1 - f0, "nguoi": nguoi}
 
 
+def _co_cfr():
+    """G-08 (1.2.23): khung đều (CFR) cho khúc. `-fps_mode` chỉ có từ ffmpeg 5.1 — ffmpeg cũ hơn (máy Mac/Windows còn bản 4.x/5.0 trong PATH)
+    báo "Unrecognized option" làm mọi khúc lỗi → bản chính < 6 dùng `-vsync cfr` (5.1 nhận cả hai; ≥ 6 vẫn nhận -vsync nhưng đã cũ)."""
+    try:
+        v = int(chung._ff_ban_chinh())
+    except Exception:
+        v = 7
+    return ["-fps_mode", "cfr"] if v >= 6 else ["-vsync", "cfr"]
+
+
 def duong_khuc(du_an, khoa):
     return os.path.join(du_an, "cache", "khuc", f"_khuc-{khoa}.mp4")
 
@@ -770,6 +1092,15 @@ def _chia_luot(items):
     return luot
 
 
+def _i_tuyet_doi(args):
+    """1.2.24: đối số sau "-i" là tệp tương đối có thật → đường tuyệt đối (lệnh chạy với cwd = cache khi có LUT)"""
+    ra = list(args)
+    for i in range(1, len(ra)):
+        if ra[i - 1] == "-i" and isinstance(ra[i], str) and not os.path.isabs(ra[i]) and os.path.exists(ra[i]):
+            ra[i] = os.path.abspath(ra[i])
+    return ra
+
+
 def dung_khuc(du_an, base, khoa, mo_ta, enc=None, chat_luong="that"):
     """→ (cache/khuc/_khuc-<khoa>.mp4, có_sẵn).
     1.2.21 (B1): có mo_ta["nguoi"] → đồ thị: base → overlay(các lớp "sn" theo thứ tự) → overlay(NGƯỜI cắt từ base gốc:
@@ -784,6 +1115,10 @@ def dung_khuc(du_an, base, khoa, mo_ta, enc=None, chat_luong="that"):
     if nguoi:
         items = [it for it in items if it.get("sn")] + [{"loai": "nguoi"}] + [it for it in items if not it.get("sn")]
     luot = _chia_luot(items)
+    # 1.2.24: lớp video có LUT màu kênh → ffmpeg chạy với cwd = cache (lut3d đọc tên ASCII đã chép, như base)
+    cwd_lut = os.path.join(os.path.abspath(du_an), "cache") if any(((it.get("s") or {}).get("mau")) for it in items) else None
+    if cwd_lut:
+        base = os.path.abspath(base)
     cat_doan = ["-ss", "%.6f" % s0, "-t", "%.6f" % (s1 - s0 + 1.0 / fps)]
     hien, tam = base, []
     for li, nhom in enumerate(luot):
@@ -793,7 +1128,10 @@ def dung_khuc(du_an, base, khoa, mo_ta, enc=None, chat_luong="that"):
         v = "[v0]"
         idx = 1
         for it in nhom:
-            if it["loai"] == "sprite":
+            if it["loai"] == "sprite" and it.get("ht"):
+                args += ["-f", "concat", "-safe", "0", "-i", it["concat"]]
+                fl += _sprite_hoa_tron(it, idx, v, W, H)
+            elif it["loai"] == "sprite":
                 args += ["-f", "concat", "-safe", "0", "-i", it["concat"]]
                 fl.append(f"[{idx}:v]setpts=PTS-STARTPTS+{it['off']:.5f}/TB,format=rgba[s{idx}]")
                 fl.append(f"{v}[s{idx}]overlay=x={it['x']}:y={it['y']}:format=rgb:eof_action=pass:repeatlast=0:"
@@ -835,20 +1173,24 @@ def dung_khuc(du_an, base, khoa, mo_ta, enc=None, chat_luong="that"):
             # 1.2.21: RGB → YUV theo ma trận BT.709 (trước: swscale mặc định BT.601 → màu đoạn lệch nhẹ so với base) + gắn thẻ màu
             fl.append(f"{v}" + ",".join(["scale=flags=bicubic:out_color_matrix=bt709:out_range=tv,format=yuv420p"] + mo_ta["fx"]) + "[vout]")
             dau_ra = ra + ".tmp.mp4"
+            if cwd_lut:
+                args = _i_tuyet_doi(args)
             cmd = [chung.duong("ffmpeg"), "-v", "error", "-y", "-nostdin"] + args + ["-filter_complex", ";".join(fl), "-map", "[vout]", "-an",
-                                                                                    "-frames:v", str(n), "-r", "%g" % fps, "-fps_mode", "cfr"] + \
-                ma_hoa_args(enc, chat_luong) + chung.MAU_RA_BT709 + ["-video_track_timescale", "15360", dau_ra]
-            ma, err = _chay(cmd, du_an, "đoạn %.1f–%.1fs" % (s0, s1), dur=s1 - s0)
+                                                                                    "-frames:v", str(n), "-r", "%g" % fps] + _co_cfr() + \
+                ma_hoa_args(enc, chat_luong, W=W, H=H, fps=fps) + chung.MAU_RA_BT709 + ["-video_track_timescale", "15360", dau_ra]
+            ma, err = _chay(cmd, du_an, "đoạn %.1f–%.1fs" % (s0, s1), dur=s1 - s0, cwd=cwd_lut)
             if ma != 0:
                 raise RuntimeError("dựng đoạn %.1f–%.1fs thất bại: %s" % (s0, s1, err[-800:]))
             os.replace(dau_ra, ra)
         else:                              # quá nhiều input: lượt trung gian gần như không mất (crf 8, yuv444) — giờ đã là giờ địa phương
             fl.append(f"{v}format=yuv444p[vout]")
             dau_ra = ra + f".luot{li}.mkv"
+            if cwd_lut:
+                args = _i_tuyet_doi(args)
             cmd = [chung.duong("ffmpeg"), "-v", "error", "-y", "-nostdin"] + args + ["-filter_complex", ";".join(fl), "-map", "[vout]", "-an",
                                                                                     "-frames:v", str(n), "-c:v", "libx264", "-preset", "ultrafast",
                                                                                     "-crf", "8", "-pix_fmt", "yuv444p", dau_ra]
-            ma, err = _chay(cmd, du_an, "đoạn %.1f–%.1fs lượt %d" % (s0, s1, li), dur=s1 - s0)
+            ma, err = _chay(cmd, du_an, "đoạn %.1f–%.1fs lượt %d" % (s0, s1, li), dur=s1 - s0, cwd=cwd_lut)
             if ma != 0:
                 raise RuntimeError("đoạn trung gian thất bại: " + err[-800:])
             tam.append(dau_ra); hien = dau_ra
@@ -864,7 +1206,7 @@ def noi(du_an, khuc, am, ra, tong):
     """concat các đoạn (-c copy) + mux âm → ra"""
     ds = os.path.join(du_an, "cache", "khuc", "_noi-%s.txt" % chung.bam(khuc))
     with open(ds, "w", encoding="utf-8") as fh:
-        fh.write("ffconcat version 1.0\n" + "".join("file '%s'\n" % p.replace("\\", "/") for p in khuc))
+        fh.write("ffconcat version 1.0\n" + "".join("file %s\n" % _ffc_duong(p) for p in khuc))
     tam = ra + ".tmp.mp4"
     cmd = [chung.duong("ffmpeg"), "-v", "error", "-y", "-nostdin", "-f", "concat", "-safe", "0", "-i", ds]
     if am:
@@ -875,5 +1217,42 @@ def noi(du_an, khuc, am, ra, tong):
     ma, err = _chay(cmd, du_an, "nối %d đoạn + âm" % len(khuc), dur=tong)
     if ma != 0:
         raise RuntimeError("nối đoạn thất bại: " + err[-800:])
-    os.replace(tam, ra)
+    _thay_thanh_pham(du_an, tam, ra)
     return ra
+
+
+NOI_CHO_GIAY = 30.0        # T3-10: chờ tối đa (giây) khi thành phẩm cũ đang bị chương trình khác giữ (Windows)
+
+
+def _thay_thanh_pham(du_an, tam, ra):
+    """T3-10 (1.2.23): thay thành phẩm bằng bản mới. Windows: tệp đang mở (trình phát Phim & TV/VLC, Studio đang phát qua /media) không thay
+    được (PermissionError) → thử lại lùi dần tới NOI_CHO_GIAY giây. Vẫn bị giữ → KHÔNG mất bản mới: đổi tên thành <tên>-<giờ>.mp4 cạnh bản cũ,
+    ghi nhật ký, rồi ném RuntimeError nói rõ cần đóng video đang xem (các khúc đã cache — dựng lại chỉ còn bước nối, vài giây)."""
+    import time as _t
+    het = _t.time() + float(NOI_CHO_GIAY)
+    cho, lan, loi = 0.25, 0, None
+    while True:
+        try:
+            os.replace(tam, ra)
+            if lan:
+                chung.log(du_an, f"nối: thành phẩm cũ được nhả sau {lan} lần thử → đã thay")
+            return ra
+        except PermissionError as ex:
+            loi = ex
+        lan += 1
+        if lan == 1:
+            chung.log(du_an, f"nối: {os.path.basename(ra)} đang được chương trình khác mở (trình phát / Studio) → chờ tối đa {NOI_CHO_GIAY:.0f} s")
+        if _t.time() + cho > het:
+            break
+        _t.sleep(cho)
+        cho = min(cho * 2, 4.0)
+    goc, duoi = os.path.splitext(ra)
+    du_phong = f"{goc}-{_t.strftime('%Y%m%d-%H%M%S')}{duoi}"
+    try:
+        os.replace(tam, du_phong)
+    except OSError as ex2:
+        raise RuntimeError(f"không thay được {ra} (đang được mở: {loi}) và không lưu được bản mới sang {du_phong}: {ex2}") from ex2
+    chung.log(du_an, f"nối: {os.path.basename(ra)} vẫn bị giữ sau {NOI_CHO_GIAY:.0f} s → bản mới lưu ở {du_phong}")
+    raise RuntimeError(f"THÀNH PHẨM CŨ ĐANG ĐƯỢC MỞ: {ra} đang mở trong trình phát video hoặc Studio nên không thay được ({loi}). "
+                       f"Bản mới đã lưu tạm ở {du_phong}. Nhờ người dùng ĐÓNG video đang xem rồi chạy lại bước dựng "
+                       "(các đoạn đã có sẵn, chỉ nối lại vài giây).")

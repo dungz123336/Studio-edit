@@ -26,7 +26,8 @@ if V3 not in sys.path:
 import chung as C
 
 HINH_HOC_TRUOC = True         # 1.2.21: hình học (scale/dịch tâm) quyết kiểu vào trước α/OCR; False = cách cũ (chỉ để so trong bộ thử nen_that)
-PHIEN_BAN = 3                 # 1.2.21: quét thô ghi thêm dấu hiệu vật lý (trôi cùng nền / không mặt nhiều khối) → cache _quet-tho cũ không dùng lại
+PHIEN_BAN = 4                 # 1.2.21 (3): dấu hiệu vật lý; 1.2.23 (4): quét thô kiểm đủ khung, OCR hỏng không còn ra "0 vệt" → cache _quet-tho cũ
+                              # (có thể là kết quả cụt / OCR hỏng của bản cũ) không dùng lại
 _OCR = None
 _YUNET = {}
 
@@ -39,15 +40,71 @@ _KHOA_OCR = _th.Lock()            # R5: tạo phiên ORT có khoá RIÊNG — kh
 _KHOA_MAT = _th.Lock()            # R5: YuNet (cv2.dnn) KHÔNG an toàn khi nhiều luồng detect cùng một đối tượng
 
 
+class OcrKhongChay(RuntimeError):
+    """T4-02 (1.2.23): máy OCR của bộ học không chạy được (nạp gói / tạo phiên ORT hỏng, hoặc quá nhiều khung lỗi).
+    KHÔNG được coi là 'mẫu không có chữ' — dừng bước học, báo rõ cho người dùng/AI, không ghi kết quả quét."""
+
+
+_OCR_LOI = None                   # lý do nạp máy OCR hỏng (nhớ cho cả tiến trình: thử lại mỗi khung chỉ tốn thời gian rồi lại hỏng)
+_OCR_DEM = {"goi": 0, "loi": 0, "loi_cuoi": ""}
+_KHOA_DEM = _th.Lock()
+OCR_TI_LE_LOI_TOI_DA = 0.2        # quá 20 % lượt OCR ném lỗi → coi máy OCR hỏng (không đếm như "không có chữ")
+
+
 def _ocr_may():
+    global _OCR_LOI
     m = getattr(_OCR_LUONG, "may", None)
     if m is None:
-        from rapidocr_onnxruntime import RapidOCR
-        with _KHOA_OCR:                   # tạo phiên ORT từng luồng một (tạo đồng thời khi card lỗi có thể treo)
-            # limit_type=max: KHÔNG phóng ảnh nhỏ lên 736 (mặc định "min" làm chậm 5×)
-            m = RapidOCR(det_limit_side_len=736, det_limit_type="max", print_verbose=False)
+        if _OCR_LOI:
+            raise OcrKhongChay(_OCR_LOI)
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            with _KHOA_OCR:                   # tạo phiên ORT từng luồng một (tạo đồng thời khi card lỗi có thể treo)
+                # limit_type=max: KHÔNG phóng ảnh nhỏ lên 736 (mặc định "min" làm chậm 5×)
+                m = RapidOCR(det_limit_side_len=736, det_limit_type="max", print_verbose=False)
+        except Exception as ex:
+            _OCR_LOI = (f"OCR học mẫu không chạy được — gói rapidocr_onnxruntime / onnxruntime nạp hỏng ({type(ex).__name__}: {str(ex)[:200]}). "
+                        "Thiếu thư viện VC++ (Windows), cập nhật gói dở, hoặc phần mềm diệt virus cách ly tệp mô hình .onnx. "
+                        "Mở Bác sĩ Studio để cài lại gói OCR rồi học lại mẫu.")
+            raise OcrKhongChay(_OCR_LOI) from ex
         _OCR_LUONG.may = m
     return m
+
+
+def dat_lai_dem_ocr():
+    """xoá bộ đếm lượt OCR / lượt lỗi (đầu mỗi lượt học)"""
+    with _KHOA_DEM:
+        _OCR_DEM.update(goi=0, loi=0, loi_cuoi="")
+
+
+def dem_ocr():
+    with _KHOA_DEM:
+        return dict(_OCR_DEM)
+
+
+def loi_ocr_luong():
+    """số lượt OCR ném lỗi của RIÊNG luồng đang chạy (đếm dồn, không xoá). T4-02/T4-06 (vòng 2): bên gọi lấy số trước/sau khi đo một
+    sự kiện/vệt — tăng → kết quả của mục đó có khung OCR hỏng (trả [] như "không có chữ"), KHÔNG được ghi điểm khôi phục hay cache."""
+    return int(getattr(_OCR_LUONG, "loi", 0) or 0)
+
+
+def kiem_ocr(giai_doan="", log=None):
+    """T4-02: raise OcrKhongChay khi máy OCR không nạp được hoặc > OCR_TI_LE_LOI_TOI_DA số lượt ném lỗi (từ lần dat_lai_dem_ocr gần nhất).
+    Gọi trước khi GHI kết quả quét / đo — lỗi OCR không được biến thành 'mẫu không có chữ' rồi lưu bền.
+    Vòng 3: có lượt lỗi mà DƯỚI ngưỡng → `log` (tuỳ) một dòng nói rõ số lượt lỗi + lỗi cuối (trước: im lặng)."""
+    if _OCR_LOI:
+        raise OcrKhongChay(_OCR_LOI)
+    d = dem_ocr()
+    if d["loi"] and d["loi"] > OCR_TI_LE_LOI_TOI_DA * max(1, d["goi"]):
+        raise OcrKhongChay(f"OCR học mẫu lỗi {d['loi']}/{d['goi']} lượt{(' (' + giai_doan + ')') if giai_doan else ''} — lỗi cuối: {d['loi_cuoi']}. "
+                           "Kết quả đo chữ không tin được nên KHÔNG lưu. Mở Bác sĩ Studio để cài lại gói OCR rồi học lại mẫu.")
+    if d["loi"] and log:
+        try:
+            log(f"  ⚠ OCR lỗi {d['loi']}/{d['goi']} lượt{(' (' + giai_doan + ')') if giai_doan else ''} — dưới ngưỡng dừng "
+                f"({OCR_TI_LE_LOI_TOI_DA:.0%}); khung lỗi KHÔNG phải 'không có chữ'. Lỗi cuối: {d['loi_cuoi']}")
+        except Exception:
+            pass
+    return d
 
 
 def so_luong():
@@ -104,9 +161,16 @@ def ocr(anh_bgr, nhan_dang=True):
     """→ [{"hop": [x0,y0,x1,y1] px, "chu": str, "diem": float}] (nhan_dang=False: chỉ dò hộp, nhanh ~3×)"""
     if anh_bgr is None or anh_bgr.size == 0 or min(anh_bgr.shape[:2]) < 8:
         return []
+    may = _ocr_may()                   # T4-02: nạp hỏng → OcrKhongChay đi lên (KHÔNG trả [] như "không có chữ")
+    with _KHOA_DEM:
+        _OCR_DEM["goi"] += 1
     try:
-        res, _ = _ocr_may()(np.ascontiguousarray(anh_bgr), use_det=True, use_cls=False, use_rec=nhan_dang)
-    except Exception:
+        res, _ = may(np.ascontiguousarray(anh_bgr), use_det=True, use_cls=False, use_rec=nhan_dang)
+    except Exception as ex:            # lỗi MỘT khung (ảnh lạ, ORT lỗi thoáng qua): đếm — kiem_ocr() dừng khi tỉ lệ lỗi quá cao
+        with _KHOA_DEM:
+            _OCR_DEM["loi"] += 1
+            _OCR_DEM["loi_cuoi"] = f"{type(ex).__name__}: {str(ex)[:160]}"
+        _OCR_LUONG.loi = loi_ocr_luong() + 1
         return []
     ra = []
     for r in res or []:
@@ -130,8 +194,46 @@ def _kich_thuoc(info, canh_ngan):
     return w, h
 
 
-def _doc(video, info, a=0.0, b=None, fps=4.0, canh_ngan=360):
-    """sinh (t, khung BGR) từ a..b ở fps, cạnh ngắn canh_ngan (ffmpeg pipe, seek chính xác)"""
+class DocLoi(RuntimeError):
+    """T4-01 (1.2.23): ffmpeg giải mã video mẫu thoát lỗi / ra thiếu khung (video hỏng, cụt, ffmpeg bị giết) — có giây đã đọc được"""
+
+    def __init__(self, loi, giay_doc=None):
+        super().__init__(loi)
+        self.giay_doc = giay_doc
+
+
+class DocDungIm(TimeoutError):
+    """T4-05 (1.2.23): ffmpeg không ra khung mới quá hạn (ổ mạng / USB rút / tệp đám mây chưa tải) — đã giết ffmpeg"""
+
+
+def _dur_luong_hinh(video):
+    """thời lượng LUỒNG HÌNH (giây) theo ffprobe — None khi vùng chứa không ghi (mkv/webm). Dùng phân biệt 'tiếng dài hơn hình' với 'tệp cụt'."""
+    try:
+        ma, out, _ = C.sh([C.duong("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration",
+                           "-of", "json", video], timeout=60)
+        if ma != 0:
+            return None
+        d = float((((json.loads(out or "{}").get("streams") or [{}])[0]) or {}).get("duration") or 0)
+        return d if d > 0 else None
+    except Exception:
+        return None
+
+
+def _han_dung_im():
+    """giây tối thiểu chờ một khung mới trước khi coi ffmpeg đứng im (cau_hinh hoc_doc_dung_im_giay, mặc định 90)"""
+    try:
+        return max(5.0, float((C.cau_hinh() or {}).get("hoc_doc_dung_im_giay", 90) or 90))
+    except (TypeError, ValueError):
+        return 90.0
+
+
+def _doc(video, info, a=0.0, b=None, fps=4.0, canh_ngan=360, kiem="rc"):
+    """sinh (t, khung BGR) từ a..b ở fps, cạnh ngắn canh_ngan (ffmpeg pipe, seek chính xác).
+    1.2.23: · T4-05 canh ĐỨNG IM: không có khung mới quá max(hoc_doc_dung_im_giay, 20 × thời gian chờ trung bình mỗi khung) → giết ffmpeg,
+              raise DocDungIm (không chờ vô hạn ở q.get / read)
+            · T4-01 đọc hết (không phải dừng sớm) thì xem MÃ THOÁT ffmpeg và số khung: kiem="du" (quét cả video) — mã ≠ 0 hoặc thiếu > 5 %
+              khung so với thời lượng luồng hình → raise DocLoi('video mẫu hỏng/cụt từ giây X'); kiem="rc" (cửa sổ) — mã ≠ 0 VÀ thiếu khung
+              → DocLoi; kiem=None → không kiểm."""
     w, h = _kich_thuoc(info, canh_ngan)
     a = max(0.0, float(a))
     cmd = [C.duong("ffmpeg"), "-v", "error", "-nostdin"]
@@ -157,6 +259,7 @@ def _doc(video, info, a=0.0, b=None, fps=4.0, canh_ngan=360):
     import threading, queue
     q = queue.Queue(maxsize=int(cfg.get("hoc_doc_truoc_khung", 24) or 24))
     HET = object()
+    tt = {"k": 0, "loi": None}
 
     def _doc_luong():
         k = 0
@@ -167,17 +270,53 @@ def _doc(video, info, a=0.0, b=None, fps=4.0, canh_ngan=360):
                     break
                 q.put((a + k / fps, np.frombuffer(buf, np.uint8).reshape(h, w, 3)))
                 k += 1
-        except Exception:
-            pass
+        except Exception as ex:
+            tt["loi"] = f"{type(ex).__name__}: {str(ex)[:160]}"
         finally:
+            tt["k"] = k
             q.put(HET)
     th = threading.Thread(target=_doc_luong, daemon=True); th.start()
+    han_min = _han_dung_im()
+    tong_cho, so_khung, t_cuoi = 0.0, 0, a
     try:
         while True:
-            it = q.get()
+            t_cho = time.time()
+            while True:
+                try:
+                    it = q.get(timeout=1.0)
+                    break
+                except queue.Empty:
+                    han = max(han_min, 20.0 * tong_cho / max(1, so_khung))
+                    if time.time() - t_cho > han:
+                        raise DocDungIm(f"giải mã video mẫu ĐỨNG IM {time.time() - t_cho:.0f} s ở giây {t_cuoi:.1f} "
+                                        f"({os.path.basename(str(video))}) — tệp trên ổ mạng / USB / ổ đám mây chưa tải về? "
+                                        "Chép video vào ổ máy rồi học lại.")
+            tong_cho += time.time() - t_cho
             if it is HET:
                 break
+            so_khung += 1; t_cuoi = it[0]
             yield it
+        # đọc HẾT (không dừng sớm): xem mã thoát + số khung
+        try:
+            rc = p.wait(timeout=30)
+        except Exception:
+            rc = None
+        if kiem:
+            dur_v = float(info.get("dur") or 0)
+            cuoi = min(b, dur_v) if (b is not None and dur_v) else (b if b is not None else dur_v)
+            can = max(0.0, (cuoi or 0) - a) * fps
+            thieu = can > 0 and so_khung < 0.95 * can - 1
+            giay = round(a + so_khung / fps, 2)
+            if tt["loi"]:
+                raise DocLoi(f"đọc khung video mẫu lỗi ở giây {giay} ({tt['loi']})", giay)
+            if thieu and kiem == "du":
+                dv = _dur_luong_hinh(video)                   # tiếng dài hơn hình: container dài hơn luồng hình — không phải cụt
+                can_v = max(0.0, min(cuoi, dv) - a) * fps if dv else can
+                thieu = so_khung < 0.95 * can_v - 1
+            if (kiem == "du" and (thieu or (rc not in (0, None)))) or (kiem == "rc" and thieu and rc not in (0, None)):
+                raise DocLoi(f"video mẫu hỏng/cụt từ giây {giay}: ffmpeg {'mã ' + str(rc) if rc not in (0, None) else 'thoát sớm'}, "
+                             f"đọc được {so_khung}/{int(round(can))} khung ({giay}/{round(cuoi or 0, 1)} s) — "
+                             "tải lại video mẫu (bản tải dở / hỏng nửa sau) rồi học lại.", giay)
     finally:
         # R5: giết ffmpeg TRƯỚC, rồi rút cạn hàng đợi để luồng đọc trước (có thể đang chặn ở q.put khi hàng đầy) thoát ra —
         # trước đây người dùng dừng sớm (break / lỗi) → luồng kẹt ở q.put, join chờ 5 s rồi bỏ rơi luồng + 24 khung trong RAM.
@@ -313,7 +452,7 @@ def _mat(anh_bgr):
         return None
 
 
-# ════════════════════════════════════════════════════════════════ 0) CACHE DÙNG CHUNG (1.2.21) — dong_hoc + ban_ghi + dung_lai
+# ════════════════════════════════════════════════════════════════ 0) CACHE DÙNG CHUNG (1.2.21) — dong_hoc + ban_ghi
 # Trần dung lượng theo cau_hinh().get("cache_anh_mb", 300). Ba cache: cửa sổ giải mã (khoá a,b,hộp,fps,cạnh), OCR (khoá t, roi),
 # mặt nạ người (MODNet một lần mỗi ô lưới `hoc_alpha_fps` khung/giây trên khung 540p, cắt theo thời điểm khi cần).
 class _CacheLRU:
@@ -387,6 +526,108 @@ def thong_ke_cache():
     return r
 
 
+def _json_np(o):
+    """json default: kiểu numpy → kiểu Python (điểm khôi phục ghi số đo thô)"""
+    if isinstance(o, np.integer):
+        return int(o)
+    if isinstance(o, np.floating):
+        return float(o)
+    if isinstance(o, np.bool_):
+        return bool(o)
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, tuple):
+        return list(o)
+    raise TypeError(f"không ghi được kiểu {type(o).__name__}")
+
+
+class NhatKyDo:
+    """T4-06 (1.2.23): ĐIỂM KHÔI PHỤC của pha đo dày (dong_hoc: sự kiện; ban_ghi: vệt). Mỗi mục đo xong → một dòng JSON nối vào
+    <duong> (ghi + fsync), dòng đầu là khoá đợt (băm video + PHIEN_BAN + cấu hình đo). Tắt Studio / mất điện / lệnh bị cắt giữa chừng
+    → lần chạy sau nạp các mục đã có, chỉ đo cửa sổ còn thiếu. Khoá đợt khác (video/phiên bản/cấu hình đổi) → bỏ tệp cũ.
+    Dòng cuối ghi dở (mất điện) → bỏ qua dòng đó, báo số dòng hỏng. Không ghi được (ổ đầy / quyền) → báo MỘT lần, vẫn đo tiếp."""
+
+    def __init__(self, duong, khoa, log=None):
+        self.duong, self.khoa, self.log = duong, khoa, (log or (lambda m: None))
+        self.muc = {}
+        self._khoa_ghi = _th.Lock()
+        self._bao_loi_ghi = False
+        self.so_dong_hong = 0
+        cu = None
+        try:
+            if os.path.isfile(duong):
+                with open(duong, encoding="utf-8", errors="replace") as f:
+                    cu = f.read()
+        except OSError as ex:
+            self.log(f"  (điểm khôi phục {os.path.basename(duong)} không đọc được: {ex} — đo lại từ đầu)")
+        dong = (cu or "").splitlines()
+        dau = None
+        if dong:
+            try:
+                dau = json.loads(dong[0])
+            except Exception:
+                dau = None
+        if isinstance(dau, dict) and dau.get("khoa") == khoa:
+            for d in dong[1:]:
+                try:
+                    x = json.loads(d)
+                    self.muc[x["k"]] = x["r"]
+                except Exception:
+                    self.so_dong_hong += 1
+            if self.so_dong_hong:
+                self.log(f"  (điểm khôi phục: bỏ {self.so_dong_hong} dòng ghi dở của lần bị ngắt)")
+            if cu and not cu.endswith("\n"):              # dòng cuối ghi dở: xuống dòng để mục mới không dính vào nó
+                self._noi("")
+        else:
+            self._viet_moi()
+
+    def _viet_moi(self):
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(self.duong)), exist_ok=True)
+            with open(self.duong, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"khoa": self.khoa, "luc": time.strftime("%Y-%m-%d %H:%M:%S")}) + "\n")
+        except OSError as ex:
+            self._loi_ghi(ex)
+
+    def _loi_ghi(self, ex):
+        if not self._bao_loi_ghi:
+            self._bao_loi_ghi = True
+            self.log(f"  (KHÔNG ghi được điểm khôi phục {os.path.basename(self.duong)}: {type(ex).__name__}: {ex} — ổ đầy / không có quyền? "
+                     "Vẫn đo tiếp, chỉ mất khả năng làm tiếp nếu bị ngắt)")
+
+    def _noi(self, dong):
+        try:
+            with open(self.duong, "a", encoding="utf-8") as f:
+                f.write(dong + "\n")
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
+        except OSError as ex:
+            self._loi_ghi(ex)
+
+    def lay(self, k):
+        return self.muc.get(k)
+
+    def ghi(self, k, r):
+        try:
+            dong = json.dumps({"k": k, "r": r}, ensure_ascii=False, default=_json_np)
+        except (TypeError, ValueError) as ex:
+            self.log(f"  (điểm khôi phục: mục {k} không ghi được thành JSON: {ex})")
+            return
+        with self._khoa_ghi:
+            self.muc[k] = json.loads(dong)["r"]
+            self._noi(dong)
+
+    def xoa(self):
+        try:
+            if os.path.isfile(self.duong):
+                os.remove(self.duong)
+        except OSError as ex:
+            self.log(f"  (không xoá được điểm khôi phục {os.path.basename(self.duong)}: {ex})")
+
+
 def _roi_cua(hop, W, H, mo_rong=(0.45, 1.0)):
     bw, bh = (hop[2] - hop[0]) * W, (hop[3] - hop[1]) * H
     mx = max(bw * mo_rong[0], 0.08 * W); my = max(bh * mo_rong[1], 0.04 * H)
@@ -405,8 +646,10 @@ def ocr_cs(anh_bgr, t, roi, nhan_dang=True):
     k = (cs.video, round(float(t), 3), tuple(int(v) for v in roi), bool(nhan_dang))
     r = cs.ocr.lay(k)
     if r is None:
+        n0 = loi_ocr_luong()
         r = ocr(anh_bgr, nhan_dang)
-        cs.ocr.dat(k, r, 200 + 120 * len(r))
+        if loi_ocr_luong() == n0:                    # T4-02 (vòng 2): lượt OCR lỗi trả [] — KHÔNG cache như "khung không có chữ"
+            cs.ocr.dat(k, r, 200 + 120 * len(r))
     return [dict(x, hop=list(x["hop"])) for x in r]
 
 
@@ -649,17 +892,28 @@ def _gom_khoi(hops):
     return khoi
 
 
-def _quet_tho(video, info, fps_tho=4.0, buoc_ocr=0.5, cao_min=0.016, log=print):
-    nho, ts, hists = [], [], []
+def _quet_tho(video, info, fps_tho=4.0, buoc_ocr=0.5, cao_min=0.016, log=print, do_hoa=True):
+    """quét thô cả video MỘT lượt → {"so_khung", "do_phu", "cat", "ung", "zoom", "vet"}.
+    1.2.23 (J-01/T4-04): không giữ khung nhỏ của cả video — cắt cảnh + đồ hoạ thô tính theo CỬA SỔ TRƯỢT (_DoHoaTruot, ≤ 8 khung +
+    mẫu thưa ≤ 60 khung của cảnh đang mở) ngay trong vòng quét → RAM không phụ thuộc độ dài mẫu (trước: mẫu 60 phút ≈ 2,5 GB + 5 GB int16).
+    T4-01: ffmpeg thoát lỗi / thiếu khung → DocLoi (không trả kết quả cụt); T4-02: OCR hỏng → OcrKhongChay."""
+    ts_n = 0
+    truot = _DoHoaTruot(do_hoa=do_hoa)
     k_ocr = max(1, int(round(buoc_ocr * fps_tho)))
     vet, dang = [], []
     t_dem = time.time()
     so_ocr = 0
     g_truoc = None                      # 1.2.21: dấu hiệu vật lý — dịch chuyển NỀN giữa hai lượt dò (phase correlation) + có mặt + số khối
-    for k, (t, f) in enumerate(_doc(video, info, 0, None, fps_tho, 360)):
+    t_bao = time.time()
+    dur_ = float(info.get("dur") or 0)
+    for k, (t, f) in enumerate(_doc(video, info, 0, None, fps_tho, 360, kiem="du")):
         H, W = f.shape[:2]
         n_ = cv2.resize(f, (W // 2, H // 2), interpolation=cv2.INTER_AREA)
-        nho.append(n_); ts.append(t); hists.append(_hist(n_))
+        truot.them(t, n_, _hist(n_))
+        ts_n += 1
+        if time.time() - t_bao >= 60 and dur_ > 0:        # tiến độ cho bước nền / người dùng (mẫu dài)
+            t_bao = time.time()
+            log(f"  quét thô: {t:.0f}/{dur_:.0f}s ({100 * t / dur_:.0f}%)")
         if k % k_ocr:
             continue
         so_ocr += 1
@@ -738,8 +992,12 @@ def _quet_tho(video, info, fps_tho=4.0, buoc_ocr=0.5, cao_min=0.016, log=print):
         tr["cao_dong"] = float(np.median(tr["cao_dong"]))
         tr["t_ra"] = min(tr["t_ra"], float(info["dur"]))
         _dau_hieu_vet(tr)
-    log(f"  quét thô: {len(ts)} khung, {so_ocr} lượt dò chữ, {len(vet)} vệt chữ ({time.time() - t_dem:.0f}s)")
-    return nho, ts, hists, vet
+    kiem_ocr("quét thô")                                 # T4-02: OCR hỏng → dừng, KHÔNG trả "0 vệt chữ" (dưới ngưỡng: phan_tich báo + không lưu)
+    cat, ung, zoom = truot.xong()
+    do_phu = round(ts_n / max(1e-6, dur_ * fps_tho), 4) if dur_ > 0 else None
+    log(f"  quét thô: {ts_n} khung (độ phủ {do_phu}), {so_ocr} lượt dò chữ, {len(vet)} vệt chữ, {len(cat)} cắt, "
+        f"{len(ung)} vùng đồ hoạ thô ({time.time() - t_dem:.0f}s, RAM đỉnh cửa sổ trượt ~{truot.mb_dinh:.0f} MB)")
+    return {"so_khung": ts_n, "do_phu": do_phu, "cat": cat, "ung": ung, "zoom": zoom, "vet": vet}
 
 
 def _dau_hieu_vet(tr):
@@ -770,13 +1028,118 @@ def _dau_hieu_vet(tr):
     return tr
 
 
-def _cat_canh(hists, ts, nguong=0.45, khoang=0.5):
-    cat = []
-    for i in range(1, len(hists)):
-        d = float(cv2.compareHist(hists[i - 1], hists[i], cv2.HISTCMP_BHATTACHARYYA))
-        if d > nguong and (not cat or ts[i] - cat[-1][0] >= khoang):
-            cat.append((ts[i], i, round(d, 3)))
-    return cat
+class _DoHoaTruot:
+    """J-01/T4-04 (1.2.23): cắt cảnh (Bhattacharyya histogram HSV) + đồ hoạ thô theo CỬA SỔ TRƯỢT, gọi `them()` cho từng khung nhỏ
+    của quét thô. Cùng phép đo với _cat_canh/_do_hoa_tho của 1.2.22 nhưng chỉ giữ trong RAM:
+      · 8 khung quanh i (i−3 … i+4) — đủ cho phép so 'đổi rồi đứng yên' (i+2 vs i−1, i−1 vs i−3, i+2 vs i+4) và luật ±4 khung quanh cắt;
+      · mẫu thưa của cảnh ĐANG MỞ: ≤ 2 × SO_MAU_CANH khung (đầy thì bỏ một nửa, giãn đôi bước) — cảnh ≤ 60 khung giữ đủ nên trung vị
+        cảnh trùng hệt bản cũ; cảnh dài hơn lấy trung vị trên mẫu rải đều;
+      · vùng cắt trước/sau của ứng viên đồ hoạ trong cảnh đang mở → tính 'xuất hiện / biến mất' (so trung vị cảnh) khi cảnh đóng.
+        Trần byte vùng cắt chờ: cau_hinh hoc_do_hoa_cho_mb (mặc định 64) — cảnh rất dài nhiều ứng viên thì tính sớm với trung vị phần
+        cảnh đã qua (số ứng viên tính sớm ghi ở `tinh_som`).
+    Trả qua xong(): (cat [(t, i, d)], ung [ứng viên thô có xuat_hien], zoom [(t, i)])."""
+    SO_MAU_CANH = 30
+
+    def __init__(self, do_hoa=True, nguong=0.45, khoang=0.5, tran_cho_mb=None):
+        from collections import deque
+        self.do_hoa, self.nguong, self.khoang = bool(do_hoa), float(nguong), float(khoang)
+        self.cua = deque(maxlen=8)
+        self.j = -1
+        self.h_truoc = None
+        self.cat, self.ung, self.zoom = [], [], []
+        self.canh_dau, self.mau, self.buoc = 0, [], 1
+        self.cho, self.byte_cho = [], 0
+        if tran_cho_mb is None:
+            try:
+                tran_cho_mb = float((C.cau_hinh() or {}).get("hoc_do_hoa_cho_mb", 64) or 64)
+            except (TypeError, ValueError):
+                tran_cho_mb = 64.0
+        self.tran_cho = int(max(1.0, tran_cho_mb) * 2 ** 20)
+        self.mb_dinh = 0.0
+        self.tinh_som = 0
+        self.k3 = np.ones((3, 3), np.uint8); self.k5 = np.ones((5, 5), np.uint8)
+
+    def them(self, t, nho, hist):
+        self.j += 1
+        j = self.j
+        if self.h_truoc is not None:
+            d = float(cv2.compareHist(self.h_truoc, hist, cv2.HISTCMP_BHATTACHARYYA))
+            if d > self.nguong and (not self.cat or t - self.cat[-1][0] >= self.khoang):
+                self._dong_canh()                          # khung j thuộc cảnh MỚI (như bien của bản cũ)
+                self.cat.append((t, j, round(d, 3)))
+                self.canh_dau, self.mau, self.buoc = j, [], 1
+        self.h_truoc = hist
+        if not self.do_hoa:
+            return
+        if (j - self.canh_dau) % self.buoc == 0:
+            self.mau.append(nho)
+            if len(self.mau) > 2 * self.SO_MAU_CANH:
+                self.mau = self.mau[::2]; self.buoc *= 2
+        self.cua.append((j, t, nho, nho.astype(np.int16)))
+        if j >= 7:
+            self._xet(j - 4)
+        mb = (len(self.cua) * nho.nbytes * 3 + len(self.mau) * nho.nbytes + self.byte_cho) / 2 ** 20
+        self.mb_dinh = max(self.mb_dinh, mb)
+
+    def _xet(self, i):
+        """ứng viên đồ hoạ tại khung i (giống vòng của _do_hoa_tho 1.2.22)"""
+        for c in reversed(self.cat):                       # gan_cat: cắt trong ±4 khung
+            if c[1] < i - 4:
+                break
+            if abs(c[1] - i) <= 4:
+                return
+        K = {x[0]: x for x in self.cua}
+        F = lambda jj: K[jj][3]
+        ch = np.abs(F(i + 2) - F(i - 1)).max(2) > 40
+        if ch.mean() < 0.003:
+            return
+        st = (np.abs(F(i - 1) - F(i - 3)).max(2) < 25) & (np.abs(F(i + 2) - F(i + 4)).max(2) < 25)
+        m = (ch & st).astype(np.uint8)
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, self.k3)
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, self.k5)
+        ti = K[i][1]
+        if m.mean() > 0.4:
+            self.zoom.append((ti, i)); return
+        Hs, Ws = m.shape[:2]
+        N = Hs * Ws
+        nc, lab, stt, _ = cv2.connectedComponentsWithStats(m)
+        for c in range(1, nc):
+            x, y, w, h, a = stt[c]
+            if a < 0.004 * N or w < 6 or h < 6:
+                continue
+            hop = [x / Ws, y / Hs, (x + w) / Ws, (y + h) / Hs]
+            x0, y0, x1, y1 = int(hop[0] * Ws), int(hop[1] * Hs), int(math.ceil(hop[2] * Ws)), int(math.ceil(hop[3] * Hs))
+            u = {"i": int(i), "t": ti, "hop": hop, "dien_tich": float(a / N), "lap_day": float(a / float(w * h)),
+                 "_vung": (x0, y0, x1, y1), "_truoc": K[i - 1][2][y0:y1, x0:x1].copy(), "_sau": K[i + 2][2][y0:y1, x0:x1].copy()}
+            self.cho.append(u)
+            self.byte_cho += u["_truoc"].nbytes + u["_sau"].nbytes
+        if self.byte_cho > self.tran_cho:                  # cảnh rất dài nhiều ứng viên → tính sớm (trung vị phần cảnh đã qua)
+            self.tinh_som += len(self.cho)
+            self._tinh_xuat_hien()
+
+    def _tinh_xuat_hien(self):
+        if not self.cho:
+            return
+        idx = np.linspace(0, len(self.mau) - 1, num=min(self.SO_MAU_CANH, max(1, len(self.mau)))).astype(int)
+        med = np.median(np.stack([self.mau[p] for p in idx]), 0)
+        for u in self.cho:
+            x0, y0, x1, y1 = u.pop("_vung")
+            sau = u.pop("_sau").astype(float); truoc = u.pop("_truoc").astype(float)
+            m = med[y0:y1, x0:x1]
+            u["xuat_hien"] = bool(np.abs(sau - m).mean() > np.abs(truoc - m).mean())
+            self.ung.append(u)
+        self.cho, self.byte_cho = [], 0
+
+    def _dong_canh(self):
+        if self.do_hoa:
+            self._tinh_xuat_hien()
+
+    def xong(self):
+        self._dong_canh()
+        n = self.j + 1
+        if n < 10 or not self.do_hoa:
+            return self.cat, [], []
+        return self.cat, self.ung, self.zoom
 
 
 def _phan_vai(vet, dur):
@@ -836,46 +1199,15 @@ def _phan_vai(vet, dur):
     return tot
 
 
-def _do_hoa_tho(nho, ts, cat_idx, vet, dur):
-    """vùng đổi rồi ĐỨNG YÊN (trước & sau đều tĩnh), không trùng chữ → ứng viên đồ hoạ; vùng > 40% khung = cắt/zoom camera"""
-    n = len(nho)
-    if n < 10:
-        return [], []
-    Hs, Ws = nho[0].shape[:2]
-    N = Hs * Ws
-    gan_cat = set()
-    for _, i, _ in cat_idx:
-        gan_cat.update(range(i - 4, i + 5))
-    k3 = np.ones((3, 3), np.uint8); k5 = np.ones((5, 5), np.uint8)
-    ung, zoom = [], []
-    F = [x.astype(np.int16) for x in nho]
-    for i in range(3, n - 4):
-        if i in gan_cat:
-            continue
-        ch = np.abs(F[i + 2] - F[i - 1]).max(2) > 40
-        if ch.mean() < 0.003:
-            continue
-        st = (np.abs(F[i - 1] - F[i - 3]).max(2) < 25) & (np.abs(F[i + 2] - F[i + 4]).max(2) < 25)
-        m = (ch & st).astype(np.uint8)
-        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, k3)
-        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k5)
-        if m.mean() > 0.4:
-            zoom.append((ts[i], i)); continue
-        nc, lab, stt, _ = cv2.connectedComponentsWithStats(m)
-        for c in range(1, nc):
-            x, y, w, h, a = stt[c]
-            if a < 0.004 * N or w < 6 or h < 6:
-                continue
-            hop = [x / Ws, y / Hs, (x + w) / Ws, (y + h) / Hs]
-            ung.append({"i": i, "t": ts[i], "hop": hop, "dien_tich": a / N, "lap_day": a / float(w * h)})
-    # gộp theo thời gian (cùng vùng trong 0,75 s → giữ cái lớn nhất)
-    ung.sort(key=lambda r: -r["dien_tich"])
+def _loc_do_hoa(ung, vet):
+    """ứng viên đồ hoạ thô (đã có xuat_hien — _DoHoaTruot) → gộp theo thời gian (cùng vùng trong 0,8 s giữ cái lớn nhất), bỏ vùng là chữ
+    (trùng vệt chữ đang hiện quanh lúc đó). Cùng luật với nửa sau _do_hoa_tho 1.2.22."""
+    ung = sorted(ung, key=lambda r: -r["dien_tich"])
     giu = []
     for u in ung:
         if any(_iou(u["hop"], g["hop"]) > 0.35 and abs(u["t"] - g["t"]) < 0.8 for g in giu):
             continue
         giu.append(u)
-    # bỏ vùng là chữ (trùng vệt chữ đang hiện quanh thời điểm đó)
     ra = []
     for u in sorted(giu, key=lambda r: r["t"]):
         chu = [tr for tr in vet if tr["t_dau"] - 1.0 <= u["t"] <= tr["t_ra"] + 0.5 and _chong_nho(u["hop"], tr["hop"]) > 0.45]
@@ -883,19 +1215,9 @@ def _do_hoa_tho(nho, ts, cat_idx, vet, dur):
         dt_u = (u["hop"][2] - u["hop"][0]) * (u["hop"][3] - u["hop"][1])
         if chu and dt_chu > 0.55 * dt_u:
             continue                     # chính là chữ (đã đo ở phần chữ)
-        u["co_chu"] = bool(chu)
+        u = dict(u, co_chu=bool(chu))
         ra.append(u)
-    # xuất hiện hay biến mất: so với trung vị cảnh
-    bien = [0] + [i for _, i, _ in cat_idx] + [n]
-    for u in ra:
-        a = max(b for b in bien if b <= u["i"]); b = min(b for b in bien if b > u["i"])
-        idx = np.linspace(a, b - 1, num=min(30, max(1, b - a))).astype(int)
-        med = np.median(np.stack([nho[j] for j in idx]), 0)
-        x0, y0, x1, y1 = int(u["hop"][0] * Ws), int(u["hop"][1] * Hs), int(math.ceil(u["hop"][2] * Ws)), int(math.ceil(u["hop"][3] * Hs))
-        sau = nho[min(n - 1, u["i"] + 2)][y0:y1, x0:x1].astype(float); truoc = nho[u["i"] - 1][y0:y1, x0:x1].astype(float)
-        m = med[y0:y1, x0:x1]
-        u["xuat_hien"] = bool(np.abs(sau - m).mean() > np.abs(truoc - m).mean())
-    return ra, zoom
+    return ra
 
 
 # ════════════════════════════════════════════════════════════════ 2) đo dày một cửa sổ
@@ -1492,6 +1814,22 @@ def _thuoc_tinh(truoc, sau, hop_roi, roi, Wd, Hd, mat, nguoi=None, ocr_dong=None
         mep = vm & ~er
         if mep.sum() > 20 and er.sum() > 20:
             ra["nen"]["co_vien"] = bool(np.abs(np.median(sau[mep], 0) - np.median(sau[er], 0)).max() > 60)
+            if ra["nen"]["co_vien"]:
+                # J-19 (1.2.23): BỀ DÀY viền đo được — số vành (khoảng cách tới mép 1, 2, 3… px) liên tiếp từ mép có màu khác lõi
+                # (cùng ngưỡng 60 như phép thấy viền); px@1080 như bo_px_1080. Không đo được → không ghi (spec bỏ khoá, AI quyết).
+                dt_ = cv2.distanceTransform(vm.astype(np.uint8), cv2.DIST_L2, 3)
+                dmax = float(dt_.max())
+                loi_ = dt_ >= 0.5 * dmax
+                if dmax >= 3 and loi_.sum() > 20:
+                    mau_loi = np.median(sau[loi_], 0).astype(float)
+                    day = 0
+                    for d_ in range(1, int(0.5 * dmax)):
+                        vong = (dt_ > d_ - 1) & (dt_ <= d_)
+                        if vong.sum() < 10 or np.abs(np.median(sau[vong], 0).astype(float) - mau_loi).max() <= 60:
+                            break
+                        day = d_
+                    if day:
+                        ra["nen"]["vien_px_1080"] = round(day / Wd * 1080, 1)
     # mực chữ: trong hộp chữ, khác nền khối (nếu có) hoặc là vùng đổi
     hop_chu = np.zeros(dn.shape, bool); hop_chu[y0:y1, x0:x1] = True
     if ocr_dong:                       # chỉ trong dòng OCR (tránh quầng bóng xa)
@@ -1788,12 +2126,12 @@ def spec_may(dh):
         toi = sorted(mau, key=lambda m: _lab(hb(m[0]))[0] - 3 * m[1])
         pal["nhan"] = bh[0][0] if _bao_hoa(hb(bh[0][0]))[0] > 0.25 else sang[0][0]
         pal["sang"] = sang[0][0]
-        pal["toi"] = toi[0][0] if _lab(hb(toi[0][0]))[0] < 40 else "#111111"
+        pal["toi"] = toi[0][0]                                   # 1.2.22: màu tối nhất ĐO được (trước: không đủ tối thì máy tự thay #111111)
         n2 = [m for m, _ in bh[1:] if _bao_hoa(hb(m))[0] > 0.25 and delta_e(m, pal["nhan"]) > 25]
         if n2:
             pal["nhan2"] = n2[0]
     else:
-        pal = {"nhan": "#FFFFFF", "sang": "#FFFFFF", "toi": "#111111"}
+        pal = {}                                                  # 1.2.22: không đo được màu → để trống (trước: máy bịa trắng/đen)
 
     # ---- type scale
     def co(ds):
@@ -1874,7 +2212,9 @@ def spec_may(dh):
         for r in pb[:5]:
             k = r["kieu"]
             m = {"pop": "pop", "slide": "slide", "fade": "fade", "blur": "blur", "typewriter": "typewriter", "word_by_word": "pop",
-                 "mask_reveal": "wipe", "none": "none", "doi_ky_tu": "typewriter"}.get(k, "fade")
+                 "mask_reveal": "wipe", "none": "none", "doi_ky_tu": "typewriter"}.get(k)
+            if m is None:
+                continue                                          # 1.2.22: kiểu đo không ra → bỏ (trước: máy ép thành "fade")
             x = {"kieu": m, "dai": round(min(2.0, max(0.0, r["dai_tv"] or 0)), 2), "tan_suat": r["tan_suat"], "do_may": k}
             if r.get("ease"):
                 x["ease"] = r["ease"]
@@ -1897,10 +2237,33 @@ def spec_may(dh):
     gv = {}
     nens = [(s.get("tinh") or {}).get("nen") for s in chu + dh_ if (s.get("tinh") or {}).get("nen")]
     if nens:
+        # 1.2.23 J-02: hình không đo được → KHÔNG điền "rect"; J-19: co_vien = BỀ DÀY viền đo được (number, đúng schema), 0 = đa số thẻ
+        # đo được là không viền; có viền mà không đo được bề dày → bỏ khoá (AI quyết) thay vì ghi bool sai schema
+        the = {}
         hinh = [n["hinh"] for n in nens if n.get("hinh") in ("pill", "chu_nhat", "bo_goc", "tron")]
-        h0 = max(set(hinh), key=hinh.count) if hinh else "rect"
-        gv["the"] = {"hinh": {"pill": "pill", "tron": "circle"}.get(h0, "rect"), "bo": round(float(np.median([n.get("bo_px_1080", 0) for n in nens])), 1),
-                     "nen_mo": sum(1 for n in nens if n.get("nen_mo")) > len(nens) / 2, "co_vien": bool(sum(1 for n in nens if n.get("co_vien")) > len(nens) / 2)}
+        if hinh:
+            h0 = max(set(hinh), key=hinh.count)
+            the["hinh"] = {"pill": "pill", "tron": "circle"}.get(h0, "rect")       # chu_nhat / bo_goc đo được = chữ nhật (bo ghi riêng)
+        bo = [float(n["bo_px_1080"]) for n in nens if isinstance(n.get("bo_px_1080"), (int, float))]
+        if bo:
+            the["bo"] = round(float(np.median(bo)), 1)
+        the["nen_mo"] = sum(1 for n in nens if n.get("nen_mo")) > len(nens) / 2
+        cvs = [n for n in nens if n.get("co_vien") is not None]
+        if cvs:
+            co = [n for n in cvs if n.get("co_vien")]
+            if len(co) > len(cvs) / 2:
+                w = [float(n["vien_px_1080"]) for n in co if isinstance(n.get("vien_px_1080"), (int, float)) and n["vien_px_1080"] > 0]
+                if w:
+                    the["co_vien"] = round(float(np.median(w)), 1)
+            else:
+                the["co_vien"] = 0
+        # 1.2.23 J-12: màu NỀN THẺ ĐO được (trung vị từng kênh của tinh.nen.mau) — ap_spec chỉ điền nền thẻ từ số đo này
+        # (trước: lấy palette.toi = màu tối nhất mọi màu đo, thẻ vàng chữ đen → nền đen). Không đo được → không ghi (quyết định kênh).
+        mn = [str(n["mau"]) for n in nens if isinstance(n.get("mau"), str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", n["mau"])]
+        if mn:
+            kenh = np.median(np.array([[int(m[i:i + 2], 16) for i in (1, 3, 5)] for m in mn], dtype=float), axis=0)
+            the["nen_mau"] = "#" + "".join(f"{int(round(x)):02X}" for x in kenh)
+        gv["the"] = the
     tcs = [s.get("tinh") or {} for s in chu]
     if tcs:
         def da_so(k):
@@ -1913,7 +2276,7 @@ def spec_may(dh):
     # ---- rhythm
     rh = {}
     if tt.get("chu_giay_tv"):
-        rh["giay_moi_lop_chu"] = max(0.3, tt["chu_giay_tv"])
+        rh["giay_moi_lop_chu"] = tt["chu_giay_tv"]                # 1.2.22: số đo thật (luật đọc kịp do kiem.py chặn lúc dựng)
     if tt.get("chu_dong_thoi_max"):
         rh["so_lop_dong_thoi_toi_da"] = max(1, int(tt["chu_dong_thoi_max"]))
     if tt.get("khoang_trong_max") is not None:
@@ -1927,19 +2290,24 @@ def spec_may(dh):
         rh["phu_de_hien"] = "dan" if rh["phu_de"] == "tu" else ("noi" if rh["karaoke"] else "cum")
         st = [(s.get("tinh") or {}).get("so_ky_tu") for s in phu if (s.get("tinh") or {}).get("so_ky_tu")]
         if st:
-            rh["phu_de_toi_da_chu"] = max(8, int(max(st)))          # KÝ TỰ mỗi cụm (ap_spec → phu_de.toi_da_chu, engine gom theo ký tự)
+            rh["phu_de_toi_da_chu"] = max(1, int(max(st)))          # KÝ TỰ mỗi cụm — số đo thật (1.2.22: bỏ sàn 8 của máy)
     else:
         rh["phu_de"] = "tat"
     if tt.get("chu_dau_tien_giay") is not None:
         rh["hook_giay"] = tt["chu_dau_tien_giay"]
     ck = tt.get("chuyen_canh") or {}
     cc = [k for k in ("flash", "zoom", "cut") if ck.get(k)]
-    rh["chuyen_canh"] = cc or ["cut"]
+    if cc:                                                     # J-02: không đo được gì → để trống (trước: điền ["cut"])
+        rh["chuyen_canh"] = cc
+    ngoai_schema = {k: v for k, v in ck.items() if k not in ("flash", "zoom", "cut") and v}
     dau = sorted({(s.get("tinh") or {}).get("chu_ocr", "") for s in chu if (s.get("tinh") or {}).get("chu_ocr")})
     spec = {"phien_ban": 1, "nguon": os.path.basename(dh.get("video", "")), "palette": pal, "type_scale": ts_, "layout": layout,
             "motion_vocab": mv, "graphics_vocab": gv, "rhythm_rules": rh,
             "dau_an_khong_chep": ["câu chữ trong video mẫu: " + "; ".join(d for d in dau[:12] if d)] if dau else [],
-            "ghi_chu": "spec MÁY dựng thuần từ số đo dong_hoc (không phải gu) — AI xác nhận bằng mắt rồi sửa."}
+            "ghi_chu": "spec MÁY dựng thuần từ số đo dong_hoc (không phải gu) — AI xác nhận bằng mắt rồi sửa."
+                       + (" Chuyển cảnh đo được ngoài danh mục flash/zoom/cut của khuôn: "
+                          + ", ".join(f"{k} {v}" for k, v in ngoai_schema.items())
+                          + " (hoa_tan = hoà tan, nhoe = nhoè chuyển động, khong_do_duoc = không đo được) — tự quyết cách ghi." if ngoai_schema else "")}
     return spec
 
 
@@ -1954,7 +2322,7 @@ def _kieu_cat(video, info, t):
         khac.append(float(np.abs(g.astype(np.int16) - truoc).mean()) if truoc is not None else 0.0)
         truoc = g.astype(np.int16)
     if len(sang) < 6:
-        return "cut"
+        return "khong_do_duoc"                                 # J-02: thiếu khung → không đo được (trước: "cut")
     sang, net, khac = np.array(sang), np.array(net), np.array(khac)
     nen = np.median(sang)
     if sang.max() - nen > 45:
@@ -1966,27 +2334,86 @@ def _kieu_cat(video, info, t):
 
 
 # ════════════════════════════════════════════════════════════════ chính
+def thoi_luong_du_phong(video, han=180):
+    """1.2.23 (J-07): thời lượng khi header không ghi (webm quay màn hình bằng trình duyệt, tệp ghi dở): ffmpeg CHÉP luồng hình sang null
+    (không giải mã, có hạn `han` giây — không treo) → mốc time= cuối. → giây (0 khi không đọc được). Cùng cách với hoc._thoi_luong_du_phong."""
+    try:
+        ma, _, err = C.sh([C.duong("ffmpeg"), "-hide_banner", "-nostdin", "-i", video, "-map", "0:v:0", "-c", "copy", "-f", "null", "-"], timeout=han)
+    except Exception:
+        return 0.0
+    ts = re.findall(r"time=\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err or "")
+    if not ts:
+        return 0.0
+    h, m, s = ts[-1]
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def _info_video(video, info=None, log=print):
+    """ffprobe (hoặc `info` nơi gọi đã đọc + đã bù thời lượng) → info có dur > 0 và w/h; không được → RuntimeError tiếng Việt nói nguyên nhân.
+    J-07: header không ghi thời lượng (webm quay màn hình) → đo bằng chép luồng hình thay vì ném "không đọc được video" (pha động học mất trắng)."""
+    ten = os.path.basename(str(video))
+    if not (isinstance(info, dict) and info.get("w") and info.get("h")):
+        info = C.ffprobe(video) or {}
+        if not info:
+            ly = (C.ly_do_ffprobe(video) if hasattr(C, "ly_do_ffprobe") else None) or "ffprobe không đọc được"
+            raise RuntimeError(f"không đọc được video {ten}: {ly} — tệp hỏng, tải chưa xong hoặc không phải video")
+    info = dict(info)
+    if not info.get("w") or not info.get("h"):
+        raise RuntimeError(f"video {ten} không có luồng hình (chỉ có tiếng / tệp hỏng)")
+    try:
+        dur = float(info.get("dur") or 0)
+    except (TypeError, ValueError):
+        dur = 0.0
+    if not (dur > 0 and math.isfinite(dur)):
+        dur = thoi_luong_du_phong(video)
+        if dur <= 0:
+            raise RuntimeError(f"không đọc được thời lượng video {ten} (header không ghi, chép luồng hình cũng không ra mốc giờ) — "
+                               "tệp đang ghi dở / tải dở; mở và xuất lại thành mp4")
+        log(f"  (video không ghi thời lượng trong header — đo bằng cách chép luồng hình: {dur:.2f}s)")
+    info["dur"] = dur
+    return info
+
+
 def phan_tich(video, thu_muc, log=print, fps_day=30, canh_day=600, toi_da_chu=24, toi_da_phu_de=4, toi_da_do_hoa=6, do_hoa=True,
-              ve_anh=True, toi_da_cat=6, tach_nguoi=True, ten_anh="dai-dong-hoc", dong_dau_anh=None):
-    """video mẫu → <thu_muc>/dong_hoc.json (+ dai-dong-hoc-N.jpg). Trả dict (có "duong", "anh")."""
+              ve_anh=True, toi_da_cat=6, tach_nguoi=True, ten_anh="dai-dong-hoc", dong_dau_anh=None, info=None):
+    """video mẫu → <thu_muc>/dong_hoc.json (+ dai-dong-hoc-N.jpg). Trả dict (có "duong", "anh").
+    `info` (tuỳ chọn, 1.2.23 J-07): ffprobe nơi gọi đã đọc (hoc.chuan_bi đã bù thời lượng khi header không ghi) — không có thì tự đọc."""
     t_bat_dau = time.time()
     os.makedirs(thu_muc, exist_ok=True)
-    info = C.ffprobe(video) or {}
-    dur = float(info.get("dur") or 0)
-    if dur <= 0 or not info.get("w"):
-        raise RuntimeError("không đọc được video")
+    info = _info_video(video, info, log=log)
+    dur = float(info["dur"])
+    dat_lai_dem_ocr()
+    ocr_loi = {"quet_tho": 0, "do_day": 0}              # T4-02 vòng 3: số lượt OCR lỗi (dưới ngưỡng) — ghi vào dong_hoc.json
     p_tho = os.path.join(thu_muc, "_quet-tho.json")
     khoa = C.bam({"v": C.bam(video), "pb": PHIEN_BAN, "dh": bool(do_hoa)})
     tho = C.doc_json(p_tho) or {}
-    if tho.get("khoa") == khoa:
+    if not isinstance(tho, dict):
+        tho = {}
+    # T4-01: chỉ dùng lại kết quả quét ĐÃ KIỂM ĐỦ (có so_khung do bản 1.2.23 ghi sau khi _doc kiem="du" qua) và đủ trường
+    dung_lai = (tho.get("khoa") == khoa and isinstance(tho.get("so_khung"), int) and tho["so_khung"] > 0
+                and all(isinstance(tho.get(k), list) for k in ("vet", "cat", "g_dh", "zoom")))
+    if dung_lai:
         vet, cat, g_dh, zoom = tho["vet"], [tuple(x) for x in tho["cat"]], tho["g_dh"], [tuple(x) for x in tho["zoom"]]
-        log("  quét thô: dùng lại kết quả đã lưu")
+        log(f"  quét thô: dùng lại kết quả đã lưu ({tho['so_khung']} khung, độ phủ {tho.get('do_phu')})")
     else:
-        nho, ts, hists, vet = _quet_tho(video, info, log=log)
-        cat = _cat_canh(hists, ts)
-        g_dh, zoom = (_do_hoa_tho(nho, ts, cat, vet, dur) if do_hoa else ([], []))
-        del nho
-        C.ghi_json(p_tho, {"khoa": khoa, "vet": vet, "cat": cat, "g_dh": g_dh, "zoom": zoom})
+        if tho.get("khoa") == khoa:
+            log("  quét thô: tệp lưu cũ thiếu dấu kiểm đủ / hỏng → quét lại")
+        tq = _quet_tho(video, info, log=log, do_hoa=do_hoa)       # DocLoi / DocDungIm / OcrKhongChay đi lên — KHÔNG ghi tệp lưu
+        vet, cat, zoom = tq["vet"], tq["cat"], tq["zoom"]
+        g_dh = _loc_do_hoa(tq["ung"], vet) if do_hoa else []
+        loi_tho = dem_ocr()
+        ocr_loi["quet_tho"] = loi_tho["loi"]
+        if loi_tho["loi"]:
+            # T4-02 vòng 3: có lượt OCR lỗi (dưới ngưỡng dừng) → khung lỗi bị coi như "không có chữ" → vệt có thể lệch (t_dau muộn,
+            # thiếu vệt). KHÔNG lưu _quet-tho.json (trước: lưu → lần sau OCR lành vẫn "dùng lại kết quả đã lưu", sai giữ mãi); xoá bản cũ.
+            log(f"  ⚠ quét thô có {loi_tho['loi']}/{loi_tho['goi']} lượt OCR lỗi ({loi_tho['loi_cuoi']}) — KHÔNG lưu _quet-tho.json, "
+                "lần chạy sau quét lại")
+            try:
+                os.remove(p_tho)
+            except OSError:
+                pass
+        else:
+            C.ghi_json(p_tho, {"khoa": khoa, "vet": vet, "cat": cat, "g_dh": g_dh, "zoom": zoom, "so_khung": tq["so_khung"], "do_phu": tq["do_phu"]})
     vet = _phan_vai(vet, dur)
     t_tho = time.time() - t_bat_dau
     # ---- chọn sự kiện đo dày
@@ -2042,11 +2469,73 @@ def phan_tich(video, thu_muc, log=print, fps_day=30, canh_day=600, toi_da_chu=24
         if vai != "do_hoa" and it["t_ra"] < dur - 0.15 and (vai != "phu_de" or so % 2 == 0):
             a2 = max(it["t_dau"] + 0.1, it["t_cuoi"] - 0.8); b2 = min(dur, it["t_ra"] + 0.4)
             ke.append({"id": (so, "ra"), "a": a2, "b": b2, "hop": hop})
-        trang.append({"sk": sk, "it": it, "vai": vai, "t_co": t_co, "a": a, "b": b, "ctx": None, "hang": None, "t0": None})
+        trang.append({"sk": sk, "it": it, "vai": vai, "t_co": t_co, "a": a, "b": b, "ctx": None, "hang": None, "t0": None,
+                      "khoa_sk": f"{vai}|{a:.3f}|{b:.3f}|{'/'.join(f'{x:.4f}' for x in hop)}|{t_co:.3f}"})
     su_kien, hangs = [], []
     khoa_hang = __import__("threading").Lock()
+    # ---- T4-06: điểm khôi phục từng sự kiện (tắt Studio / mất điện giữa pha đo dày → lần sau chỉ đo phần còn thiếu)
+    khoa_dot = C.bam({"v": C.bam(video), "pb": PHIEN_BAN, "fps": fps_day, "canh": canh_day, "nguoi": bool(tach_nguoi),
+                      "alpha": C.bam(nguon_alpha) if nguon_alpha else None})
+    d_anh = os.path.join(thu_muc, "_do-day-anh")
+    nk = NhatKyDo(os.path.join(thu_muc, "dong_hoc-su-kien.jsonl"), khoa_dot, log)
+    co_ra = {k["id"][0] for k in ke if k["id"][1] == "ra"}
+    dem_xong = {"n": 0}
+    for so, st in enumerate(trang):
+        r = nk.lay(st["khoa_sk"])
+        if not isinstance(r, dict) or not isinstance(r.get("sk"), dict):
+            continue
+        st["sk"] = dict(r["sk"], id=st["sk"]["id"]); st["xong"] = True
+        dem_xong["n"] += 1
+        if ve_anh and r.get("hang"):
+            khung = [(C.cv_doc(os.path.join(d_anh, p_)), nh_) for p_, nh_ in r["hang"].get("khung") or []]
+            if khung and all(k_[0] is not None for k_ in khung):
+                h1 = dict(r["hang"], khung=khung)
+                hangs.append((so, h1)); st["hang"] = h1
+    if dem_xong["n"]:
+        ke = [k for k in ke if not trang[k["id"][0]].get("xong")]
+        log(f"  đo dày: dùng lại {dem_xong['n']}/{len(trang)} sự kiện đã đo ở lần trước (điểm khôi phục) — còn {len(ke)} cửa sổ")
+
+    def _ghi_xong(so):
+        """sự kiện đo xong mọi pha → ghi điểm khôi phục (lỗi đo không ghi: lần sau đo lại)"""
+        st = trang[so]; sk = st["sk"]
+        if sk.get("loi") or st.get("xong"):
+            return
+        if st.get("ocr_loi"):                             # T4-02/T4-06 (vòng 2): có khung OCR lỗi → kết quả không tin được, lần sau đo lại
+            log(f"  ({sk['id']}: có lượt OCR lỗi lúc đo — KHÔNG lưu vào điểm khôi phục, lần chạy sau đo lại sự kiện này)")
+            return
+        st["xong"] = True
+        hang = None
+        if st.get("hang"):
+            try:
+                hang = {k_: v_ for k_, v_ in st["hang"].items() if k_ != "khung"}
+                hang["khung"] = []
+                for j_, (anh_, nh_) in enumerate(st["hang"]["khung"]):
+                    ten_ = f"{C.bam(st['khoa_sk'])}-{j_}.jpg"
+                    if anh_ is None or not C.cv_ghi(os.path.join(d_anh, ten_), anh_, [cv2.IMWRITE_JPEG_QUALITY, 90]):
+                        hang = None; break
+                    hang["khung"].append([ten_, nh_])
+            except Exception as ex:
+                log(f"  ({sk['id']}: ảnh dải không lưu được cho điểm khôi phục: {ex})")
+                hang = None
+        nk.ghi(st["khoa_sk"], {"sk": sk, "hang": hang})
+        with khoa_hang:
+            dem_xong["n"] += 1
+            log(f"  đo dày: {dem_xong['n']}/{len(trang)} sự kiện xong")
 
     def _xu_ly(wid, ts_, crops, nho_, roi, WH):
+        so, pha = wid
+        n0 = loi_ocr_luong()
+        _xu_ly_1(wid, ts_, crops, nho_, roi, WH)          # OcrKhongChay / lỗi giải mã đi lên → KHÔNG ghi điểm khôi phục
+        if loi_ocr_luong() > n0:                          # T4-02 (vòng 2): khung OCR lỗi trong cửa sổ này (VÀO hoặc RA)
+            st = trang[so]; sk = st["sk"]
+            st["ocr_loi"] = True
+            if str(sk.get("bo_qua") or "").startswith("không đọc được chữ"):
+                sk["bo_qua"] = (f"OCR lỗi lúc đo ({dem_ocr().get('loi_cuoi') or '?'}) — KHÔNG phải mẫu không có chữ; học lại sau khi "
+                                "sửa gói OCR trong Bác sĩ Studio")
+        if pha == "ra" or so not in co_ra:
+            _ghi_xong(so)
+
+    def _xu_ly_1(wid, ts_, crops, nho_, roi, WH):
         Wd, Hd = WH
         so, pha = wid
         st = trang[so]; sk = st["sk"]; it = st["it"]; vai = st["vai"]
@@ -2107,7 +2596,10 @@ def phan_tich(video, thu_muc, log=print, fps_day=30, canh_day=600, toi_da_chu=24
             if vai == "do_hoa":
                 tinh["co_chu"] = bool(o_du)
                 if not tinh.get("nen"):
-                    hd = _hinh_dang(cv2.morphologyEx(((np.abs(crops[k_sau].astype(np.int16) - crops[0].astype(np.int16)).max(2) > 30) & (nguoi is None or True)).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8)))
+                    doi_ = (np.abs(crops[k_sau].astype(np.int16) - crops[0].astype(np.int16)).max(2) > 30)
+                    if nguoi is not None and np.shape(nguoi)[:2] == doi_.shape:
+                        doi_ &= ~(np.asarray(nguoi) > 0.5)       # J-03: loại vùng người cử động (1.2.22: biểu thức luôn đúng nên đo cả người)
+                    hd = _hinh_dang(cv2.morphologyEx(doi_.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8)))
                     if hd:
                         tinh["hinh"] = {k: hd[k] for k in ("hinh", "bo", "bo_ti_le", "lap_day")}
                         tinh["hinh"]["bo_px_1080"] = round(hd["bo"] / Wd * 1080, 1)
@@ -2142,12 +2634,16 @@ def phan_tich(video, thu_muc, log=print, fps_day=30, canh_day=600, toi_da_chu=24
                     with khoa_hang:
                         hangs.append((so, h1)); st["hang"] = h1
             log(f"  {nhan}  ({sk['giay_do']}s)")
+        except OcrKhongChay:
+            raise                                        # T4-02: OCR hỏng dừng cả bước (không thành "bỏ: không đọc được chữ")
         except Exception as ex:
             import traceback
             sk["loi"] = str(ex)[:200]
             log(f"  {sk['id']} lỗi: {traceback.format_exc(limit=2)[-300:]}")
 
     xu_ly_song_song(cua_so_hang_loat(video, info, ke, fps_day, canh_day, log=log), _xu_ly, log=log)
+    d_ocr = kiem_ocr("quét thô + đo dày", log=log)       # T4-02: quá nhiều lượt OCR lỗi → không ghi dong_hoc.json; dưới ngưỡng → log
+    ocr_loi["do_day"] = max(0, int(d_ocr["loi"]) - int(ocr_loi["quet_tho"]))
     hangs = [h for _, h in sorted(hangs, key=lambda x: x[0])]
     su_kien = [st["sk"] for st in trang]
     # ---- chuyển cảnh
@@ -2155,8 +2651,9 @@ def phan_tich(video, thu_muc, log=print, fps_day=30, canh_day=600, toi_da_chu=24
     for t, _, _ in cat[:toi_da_cat]:
         try:
             k = _kieu_cat(video, info, t)
-        except Exception:
-            k = "cut"
+        except Exception as ex:                          # J-02: không đo được ≠ "cắt cứng"
+            log(f"  (kiểu chuyển cảnh ở {t:.1f}s không đo được: {type(ex).__name__}: {str(ex)[:120]})")
+            k = "khong_do_duoc"
         cat_kieu[k] = cat_kieu.get(k, 0) + 1
     if zoom:
         cat_kieu["zoom"] = len(zoom)
@@ -2169,6 +2666,9 @@ def phan_tich(video, thu_muc, log=print, fps_day=30, canh_day=600, toi_da_chu=24
                       for v in sorted(vet, key=lambda r: r["t_dau"])],
           "do_hoa_tho": [{"t": round(g["t"], 2), "hop": [round(x, 3) for x in g["hop"]], "xuat_hien": g.get("xuat_hien"), "co_chu": g.get("co_chu")} for g in g_dh],
           "su_kien": su_kien, "tong_hop": tt}
+    if ocr_loi["quet_tho"] or ocr_loi["do_day"]:
+        # T4-02 vòng 3: kết quả có khung OCR lỗi (dưới ngưỡng) — hoc._dh_cu KHÔNG dùng lại tệp này; chuan_bi báo cảnh báo cho AI
+        dh["ocr_loi"] = dict(ocr_loi, tong=ocr_loi["quet_tho"] + ocr_loi["do_day"])
     dh["spec_may"] = spec_may(dh)
     dh["giay"] = {"tho": round(t_tho, 1), "tong": round(time.time() - t_bat_dau, 1), "cache": thong_ke_cache()}
     p = os.path.join(thu_muc, "dong_hoc.json")
@@ -2184,6 +2684,12 @@ def phan_tich(video, thu_muc, log=print, fps_day=30, canh_day=600, toi_da_chu=24
     dh["anh"] = anh
     dh["duong"] = p
     C.ghi_json(p, dh)
+    nk.xoa()                                             # T4-06: đã ghi dong_hoc.json → điểm khôi phục hết việc
+    try:
+        import shutil
+        shutil.rmtree(d_anh, ignore_errors=True)
+    except Exception:
+        pass
     log(f"  động học: {len(su_kien)} sự kiện đo dày, {len(cat)} cắt, tổng {dh['giay']['tong']}s → {p}")
     return dh
 

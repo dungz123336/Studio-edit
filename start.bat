@@ -16,7 +16,9 @@ if not defined STUDIO_OPTION (
   exit /b 2
 )
 :launch
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0bootstrap.ps1" %STUDIO_OPTION%
+rem Windows PowerShell must rebuild its own module paths when started from PowerShell 7.
+set "PSModulePath="
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -File "%~dp0bootstrap.ps1" %STUDIO_OPTION%
 set "STUDIO_EXIT=%errorlevel%"
 if not "%STUDIO_EXIT%"=="0" (
   echo.

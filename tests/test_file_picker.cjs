@@ -4,7 +4,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../app/studio/web/app.js'), 'utf8');
-const helper = source.slice(source.indexOf('let dangChonTep = false;'), source.indexOf('function bao('));
+const helper = source.slice(source.indexOf('const DUOI_CHON ='), source.indexOf('/** 1.2.23 (T1-19): dòng'))
+  + source.slice(source.indexOf('function chonTepTrinhDuyet('), source.indexOf('function bao('));
 
 function setup() {
   const buttons = [false, false, true].map(disabled => ({
@@ -16,6 +17,8 @@ function setup() {
   const response = new Promise((a, b) => { resolve = a; reject = b; });
   const state = { calls: [], statuses: [], removed: 0, messages: [] };
   const context = {
+    S: {}, setTimeout: () => 1, clearTimeout() {}, veHopChon() {},
+    tenFile: name => name.split(/[\\/]/).pop(), loaiTep: () => 'video',
     document: { querySelectorAll() { return buttons; } },
     el: () => ({ remove() { state.removed++; } }),
     $: () => ({ append(node) { state.statuses.push(node); } }),
@@ -39,10 +42,10 @@ test('Opening picker displays status and disables controls until a file is retur
   assert.equal(c.state.removed, 1);
 });
 
-test('Repeated picker clicks do not spawn another native request', async () => {
+test('Repeated picker clicks return busy without spawning another native request', async () => {
   const c = setup();
   const pending = c.context.chonTepMay('video');
-  await assert.rejects(c.context.chonTepMay('mau'), /đang mở/);
+  assert.equal((await c.context.chonTepMay('mau')).ban, true);
   assert.equal(c.state.calls.length, 1);
   c.resolve({ tep: [] });
   await pending;
@@ -52,9 +55,21 @@ test('Native picker errors remove waiting state and restore controls', async () 
   const c = setup();
   const pending = c.context.chonTepMay('tat-ca');
   c.reject(new Error('Windows picker failed'));
-  await assert.rejects(pending, /Windows picker failed/);
+  assert.match((await pending).loi, /Windows picker failed/);
   assert.deepEqual(c.buttons.map(b => b.disabled), [false, false, true]);
   assert.equal(c.state.removed, 1);
+});
+
+test('A native picker already open in another tab reports busy without browser fallback', async () => {
+  const c = setup();
+  const pending = c.context.chonTepMay('video');
+  c.reject(Object.assign(new Error('Hộp chọn đang mở ở tab khác'), { status: 409 }));
+  const result = await pending;
+  assert.equal(result.ban, true);
+  assert.equal(result.chi_tiet.length, 0);
+  assert.equal(result.loi, undefined);
+  assert.match(c.state.messages[0], /tab khác/);
+  assert.deepEqual(c.buttons.map(b => b.disabled), [false, false, true]);
 });
 
 test('Cancel returns normally and shows feedback', async () => {
@@ -85,7 +100,7 @@ function browserSetup(options = {}) {
         return input;
       },
     },
-    taiLen(files) { state.uploads.push({ role: S.dgTha, files: files.map(f => f.name) }); },
+    taiLen(files, kind) { state.uploads.push({ role: S.dgTha, kind, files: files.map(f => f.name) }); },
     loaiTep: name => /\.(mp4|mov|mkv)$/i.test(name) ? 'video' : /\.png$/i.test(name) ? 'anh' : 'tai_lieu',
     bao(message) { state.messages.push(message); },
     api() { state.apiCalls++; throw new Error('Browser picker must not call server picker'); },
@@ -112,10 +127,20 @@ test('Main, material, and sample selections preserve their own role and restore 
     input.files = [{ name: 'clip.mp4' }];
     input.emit('change');
     assert.equal(c.state.uploads.at(-1).role, role);
+    assert.equal(c.state.uploads.at(-1).kind, kind === 'mau' ? 'mau' : undefined);
     assert.equal(c.S.dgTha, 'old-role');
     assert.equal(input.removed, true);
-    if (kind === 'mau') assert.equal(input.multiple, false);
+    if (kind === 'mau') assert.equal(input.multiple, true);
   }
+});
+
+test('Material picker accepts images, audio, documents, and LUTs as well as video', () => {
+  const c = browserSetup();
+  const input = c.context.chonTepTrinhDuyet('tat-ca', 'phu');
+  for (const format of ['video/*', 'image/*', 'audio/*', '.docx', '.xlsm', '.cube']) {
+    assert.ok(input.accept.includes(format), format);
+  }
+  assert.equal(input.multiple, true);
 });
 
 test('Delayed file selection keeps the role of its own picker', () => {

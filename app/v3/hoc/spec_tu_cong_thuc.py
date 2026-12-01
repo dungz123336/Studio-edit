@@ -40,14 +40,29 @@ def _co_chu(lops):
     return ra or None
 
 
+NEO = ("tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br")
+
+
+def _so(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
 def _anchor(lops, vai):
-    vt = [l.get("vi_tri") for l in lops if l.get("vi_tri")]
+    """neo phổ biến của vai — CHỈ từ vị trí AI đã ghi đủ anchor + x + y (khuôn layout.anchors bắt buộc cả ba). 1.2.23 (J-16): không còn
+    tự đặt neo "tc" / x 0.5 / y 0.5 khi AI không ghi."""
+    vt = [v for v in (l.get("vi_tri") for l in lops) if isinstance(v, dict) and v.get("anchor") in NEO and _so(v.get("x")) is not None
+          and _so(v.get("y")) is not None]
     if not vt:
         return None
-    a = _pho_bien([v.get("anchor") for v in vt], "tc")
-    x = round(float(_pho_bien([round(float(v.get("x", 0.5)), 2) for v in vt], 0.5)), 2)
-    y = round(float(_pho_bien([round(float(v.get("y", 0.5)), 2) for v in vt], 0.5)), 2)
-    ra = {"vai": vai, "anchor": a if a in ("tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br") else "tc", "x": min(1, max(0, x)), "y": min(1, max(0, y))}
+    a = _pho_bien([v["anchor"] for v in vt])
+    x = round(float(_pho_bien([round(_so(v["x"]), 2) for v in vt])), 2)
+    y = round(float(_pho_bien([round(_so(v["y"]), 2) for v in vt])), 2)
+    if not (0 <= x <= 1 and 0 <= y <= 1):                  # px hoặc ngoài khung: không phải tỉ lệ khung → không đoán quy đổi
+        return None
+    ra = {"vai": vai, "anchor": a, "x": x, "y": y}
     sv = _pho_bien([v.get("so_voi") for v in vt])
     if sv in ("khung", "mat", "duoi_cam", "tren_dau"):
         ra["so_voi"] = sv
@@ -59,14 +74,17 @@ def _dong_tac(lops, khoa):
     for l in lops:
         a = (l.get("anim") or {}).get(khoa)
         if isinstance(a, dict) and a.get("kieu"):
-            ds.append((a["kieu"], round(float(a.get("dai", 0.25)), 2), a.get("ease")))
+            d = _so(a.get("dai"))                         # 1.2.23 (J-16): AI không ghi thời lượng → không có "dai" (trước: tự đặt 0.25 s)
+            ds.append((a["kieu"], round(d, 2) if d is not None else None, a.get("ease")))
     if not ds:
         return []
     ra = []
     for (k, d, e), n in Counter(ds).most_common(3):
         if k not in ("fade", "slide", "pop", "blur", "wipe", "typewriter", "none"):
             continue
-        x = {"kieu": k, "dai": min(2.0, max(0.0, d)), "tan_suat": round(n / len(ds), 2)}
+        x = {"kieu": k, "tan_suat": round(n / len(ds), 2)}
+        if d is not None:
+            x["dai"] = min(2.0, max(0.0, d))
         if e in ("linear", "in", "out", "in_out", "back", "spring", "expo"):
             x["ease"] = e
         ra.append(x)
@@ -95,10 +113,15 @@ def _chi_ai(kh, tho):
         l["kieu_dang"] = {k: v for k, v in (l.get("kieu_dang") or {}).items() if k in kd_t}
         if not isinstance(t.get("vi_tri"), dict):
             l.pop("vi_tri", None)
+        else:                                    # 1.2.23 (J-16): chỉ khoá vị trí AI đã ghi (neo/x/y máy điền thêm không thành bản sắc)
+            l["vi_tri"] = {k: v for k, v in (l.get("vi_tri") or {}).items() if k in t["vi_tri"]}
         if not isinstance(t.get("anim"), dict):
             l.pop("anim", None)
         else:
             l["anim"] = {k: v for k, v in (l.get("anim") or {}).items() if k in t["anim"]}
+            for k in ("vao", "ra"):              # 1.2.23 (J-16): trong vao/ra cũng chỉ giữ khoá AI ghi (dai/ease máy điền không thành bản sắc)
+                if isinstance(l["anim"].get(k), dict) and isinstance(t["anim"].get(k), dict):
+                    l["anim"][k] = {kk: vv for kk, vv in l["anim"][k].items() if kk in t["anim"][k]}
         lop_moi.append(l)
     kh2["lop"] = lop_moi
     pd_t = tho.get("phu_de") if isinstance(tho.get("phu_de"), dict) else {}
@@ -107,6 +130,8 @@ def _chi_ai(kh, tho):
     pd["kieu_dang"] = {k: v for k, v in (pd.get("kieu_dang") or {}).items() if k in kd_t} or None
     if not isinstance(pd_t.get("vi_tri"), dict):
         pd.pop("vi_tri", None)
+    elif isinstance(pd.get("vi_tri"), dict):     # J-16: chỉ khoá vị trí phụ đề AI đã ghi
+        pd["vi_tri"] = {k: v for k, v in pd["vi_tri"].items() if k in pd_t["vi_tri"]}
     for k in ("che_do", "toi_da_chu"):
         if k not in pd_t:
             pd.pop(k, None)
@@ -151,7 +176,8 @@ def tao(kh, ghi_chu="", tho=None):
     if pd.get("kieu_dang"):
         spec["type_scale"]["phu_de"] = _co_chu([{"kieu_dang": pd["kieu_dang"]}])
     fonts = {os.path.basename(str(v)) for v in (pc.get("font") or {}).values() if v}
-    spec["type_scale"]["so_font_khac_nhau"] = max(1, min(5, len(fonts) or 1))
+    if fonts:                                    # J-16: AI không ghi font → không đặt số font
+        spec["type_scale"]["so_font_khac_nhau"] = max(1, min(5, len(fonts)))
     for vai, ds in (("tieu_de", tieu_de), ("nhan", nhan), ("the", the)):
         a = _anchor(ds, vai)
         if a:
@@ -171,16 +197,21 @@ def tao(kh, ghi_chu="", tho=None):
     tach = _pho_bien([(l.get("anim") or {}).get("tach") for l in chu])
     if tach in ("none", "tu", "ky_tu"):
         spec["motion_vocab"]["tach"] = tach
-    dai_tb = sum(x["dai"] for x in vao) / len(vao) if vao else 0.3
-    spec["motion_vocab"]["nhip_dong"] = "rat_nhanh" if dai_tb < 0.15 else "nhanh" if dai_tb < 0.3 else "vua" if dai_tb < 0.6 else "cham"
+    co_dai = [x["dai"] for x in vao if x.get("dai") is not None]
+    if co_dai:                                   # J-16: nhịp động chỉ từ thời lượng AI đã ghi (trước: không có → coi như 0,3 s → "vua")
+        dai_tb = sum(co_dai) / len(co_dai)
+        spec["motion_vocab"]["nhip_dong"] = "rat_nhanh" if dai_tb < 0.15 else "nhanh" if dai_tb < 0.3 else "vua" if dai_tb < 0.6 else "cham"
     # CHỈ ghi những gì video đầu ĐÃ DÙNG (bản sắc = màu/font/nhịp/cách chữ hiện). KHÔNG ghi điều vắng mặt ("không hình", "không nền mới",
     # "không icon"): một video không dùng ≠ kênh cấm — ghi vào là khoá chết công cụ của mọi video sau.
     if the:
-        kd = the[0].get("kieu_dang") or {}
-        gv_the = {"hinh": kd.get("hinh") if kd.get("hinh") in ("pill", "rect", "circle") else "pill"}
+        gv_the = {}
+        hinh = _pho_bien([(l.get("kieu_dang") or {}).get("hinh") for l in the if (l.get("kieu_dang") or {}).get("hinh") in ("pill", "rect", "circle")])
+        if hinh:                                 # J-16: AI không ghi hình thẻ → không có (trước: tự đặt "pill" cho mọi thẻ sau)
+            gv_the["hinh"] = hinh
         if any((l.get("noi_dung") or {}).get("icon") for l in the):
             gv_the["co_icon"] = True
-        spec["graphics_vocab"]["the"] = gv_the
+        if gv_the:
+            spec["graphics_vocab"]["the"] = gv_the
     if chu:
         kd = [l.get("kieu_dang") or {} for l in chu]
         gv_chu = {k: True for k, co in (("vien", any(x.get("vien") for x in kd)), ("bong", any(x.get("bong") for x in kd)),
@@ -199,7 +230,10 @@ def tao(kh, ghi_chu="", tho=None):
         spec.pop("graphics_vocab")
     am = kh.get("am") or {}
     sfx = am.get("sfx") or []
-    spec["sfx_vocab"] = {"dung": bool(sfx)}                 # không khoá tệp nhạc cụ thể: mỗi video chọn nhạc theo nội dung
+    if sfx:                                      # J-16: chỉ ghi điều video ĐÃ dùng; một video không có tiếng động ≠ kênh cấm tiếng động
+        spec["sfx_vocab"] = {"dung": True}       # không khoá tệp nhạc cụ thể: mỗi video chọn nhạc theo nội dung
+    else:
+        spec.pop("sfx_vocab", None)
     cam = kh.get("camera") or []
     if cam:
         spec["camera_vocab"] = {"dung": True, "tan_suat_giay": round(dur / len(cam), 1)}
@@ -215,10 +249,20 @@ def tao(kh, ghi_chu="", tho=None):
     tk = bia.get("thiet_ke") or {}
     if tk:
         spec["bia"] = {"so_chu": sum(len(str(c.get("text", "")).split()) for c in (tk.get("chu") or []) if isinstance(c, dict)),
-                       "nguoi": tk.get("nguoi") is not None,
-                       "nen": (tk.get("nen") or {}).get("kieu") if (tk.get("nen") or {}).get("kieu") in ("mau", "gradient", "khung_mo", "anh") else "khung_mo"}
-    nh = am.get("nhac") or {}
-    spec["am_nhac"] = {"co": bool(nh) and str(nh.get("muc") or "") != "khong", "muc": str(nh.get("muc") or ("vua" if nh else "khong"))}
+                       "nguoi": tk.get("nguoi") is not None}
+        nen_bia = (tk.get("nen") or {}).get("kieu") if isinstance(tk.get("nen"), dict) else None
+        if nen_bia in ("mau", "gradient", "khung_mo", "anh"):  # J-16: không ghi → không có (trước: tự đặt "khung_mo")
+            spec["bia"]["nen"] = nen_bia
+    # J-16: nhạc — CHỈ điều AI đã ghi. Không ghi nhạc → không có am_nhac (một video không nhạc ≠ kênh cấm nhạc); ghi id + db mà không ghi
+    # mức → chỉ "co": true (mức để quyết định kênh am.nhac.db lo); trước: tự đặt "vua" / "khong" → ap_spec điền mức nhạc máy chọn cho video sau.
+    nh = am.get("nhac") if isinstance(am.get("nhac"), dict) else {}
+    muc_nh = str(nh.get("muc") or "")
+    if muc_nh == "khong":
+        spec["am_nhac"] = {"co": False, "muc": "khong"}
+    elif nh:
+        spec["am_nhac"] = {"co": True}
+        if muc_nh in ("nhe", "vua", "noi"):
+            spec["am_nhac"]["muc"] = muc_nh
     ctd = kh.get("cat_tu_dong") or {}
     if ctd.get("nhip") in ("nhanh", "vua", "cham"):
         spec["cat"] = {"nhip": ctd["nhip"]}
@@ -241,9 +285,18 @@ def tom_tat(spec):
     p = spec.get("palette") or {}
     mv = spec.get("motion_vocab") or {}
     vao = (mv.get("vao") or [{}])[0].get("kieu", "?")
-    return (f"màu nhấn {p.get('nhan')}" + (f"/{p.get('nhan2')}" if p.get("nhan2") else "") + f" · chữ vào `{vao}` nhịp {mv.get('nhip_dong', '?')}"
-            f" · nhạc {((spec.get('am_nhac') or {}).get('muc') or 'không')} · cắt {((spec.get('cat') or {}).get('nhip') or 'vua')}"
-            f" · phụ đề {((spec.get('rhythm_rules') or {}).get('phu_de') or 'cum')}")
+    return (f"màu nhấn {p.get('nhan') or 'chưa đặt'}" + (f"/{p.get('nhan2')}" if p.get("nhan2") else "") + f" · chữ vào `{vao}` nhịp {mv.get('nhip_dong', '?')}"
+            f" · nhạc {_nhac_tt(spec.get('am_nhac'))} · cắt {((spec.get('cat') or {}).get('nhip') or 'chưa đặt')}"
+            f" · phụ đề {((spec.get('rhythm_rules') or {}).get('phu_de') or 'chưa đặt')}")
+
+
+def _nhac_tt(am):
+    """J-16: dòng tóm tắt không bịa mức nhạc (trước: chưa ghi gì cũng in "không")"""
+    if not isinstance(am, dict) or not am:
+        return "chưa đặt"
+    if am.get("co") is False or am.get("muc") == "khong":
+        return "không"
+    return am.get("muc") or "có (mức theo quyết định kênh)"
 
 
 if __name__ == "__main__":

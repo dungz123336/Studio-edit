@@ -4,9 +4,12 @@
 24 ô một bảng → AI THẤY công cụ trông thế nào trước khi chọn (dữ liệu, không gợi ý). Vẽ một lần cho mỗi phiên bản engine,
 cache du_lieu/bang-mau/<băm>/bang-mau-N.jpg. Muốn xem kỹ một mẫu (6 thời điểm): dai(mid) → ảnh dải.
 
-    dam_bao(ep=False, log=None) -> {"anh": [...], "thu_muc", "so_mau", "moi": bool}
-    dai(mid) -> đường ảnh dải 6 thời điểm của một mẫu (cache cùng thư mục)
-    python v3/dung/mau/bang.py [--ep]
+    dam_bao(ep=False, log=None, nguon=None) -> {"anh": [...], "thu_muc", "so_mau", "moi": bool, "nen": "khung"|"xam"}
+    dai(mid, nguon=None) -> đường ảnh dải 6 thời điểm của một mẫu (cache cùng thư mục)
+    python v3/dung/mau/bang.py [--ep] [--nguon <video>]
+1.2.23 (H-16): nền = MỘT khung của video dự án (nguon = proxy/video chính người gọi đưa vào) → lưu du_lieu/bang-mau/nen-khung.jpg
+để lần sau (kể cả khi không đưa nguon) vẫn vẽ trên khung người thật; chưa từng có khung → xám 48 và ghi rõ "nen": "xam".
+Bảng đã vẽ trên xám sẽ tự vẽ lại một lần khi có khung thật.
 """
 import os, sys, json, hashlib, traceback, time
 import numpy as np
@@ -35,13 +38,13 @@ QUYET_DINH_XEM_TRUOC = {
                              "bong": None, "nen": None, "gradient": None},
                "vi_tri": {"anchor": "bc", "x": 0.5, "y": 0.72, "so_voi": "khung"},
                "anim": {"vao": {"kieu": "pop", "dai": 0.12, "ease": "out", "tu": {"scale": 0.9, "opacity": 0}}, "ra": {"kieu": "none"}},
-               "mau_noi": "#FFFFFF"},
+               "mau_noi": "#FFFFFF", "ngat_dau_cau": 0.4, "gop_mot_tu": True},   # đợt 2 (G-04): luật gom cụm bắt buộc khi che_do cum
     "anim": {"vao": {"kieu": "fade", "dai": 0.25, "ease": "out"}, "ra": {"kieu": "fade", "dai": 0.2, "ease": "in"},
              "so_le": 0.05, "keyframe_dai": 0.25, "keyframe_ease": "in_out", "ken_burns": [1.0, 1.06],
              "kieu": {"slide": {"x": -40, "opacity": 0}, "pop": {"scale": 0.6, "opacity": 0}, "blur": {"blur": 12, "opacity": 0},
                       "flip": {"rot_y": -80, "opacity": 0}, "tilt": {"rot_x": 70, "opacity": 0}}},
     "camera": {"ease": "out"},
-    "duong": {"w": 8, "ve": 0.4, "ease": "out"},
+    "duong": {"w": 8, "ve": 0.4, "ease": "out", "mui_ten": {"dai": 3, "goc": 28.6}},   # đợt 2 (G-04): đầu mũi tên bắt buộc khi vẽ mũi tên
     "vi_tri": {"hop_mac_dinh": {"hinh": [0.8, 0.4], "py": [0.5, 0.3], "mau": [0.8, 0.4], "web": [0.8, 0.3], "video": [1.0, 1.0]}, "cach_nhom": 0.012},
     "ne_mat": {"thu_toi": 0.7, "noi": 0.10},
     "am": {"nhac": {"db": -22, "vao": 1.0, "ra": 2.0, "ne_giong": True}, "sfx": {"db": -8}, "giong_lufs": -16, "dinh_dbtp": -2.0},
@@ -72,20 +75,90 @@ def _thu_muc(bam):
     return d
 
 
-def _nen(W, H):
-    """nền khung thật trung tính: lấy từ clip thử nếu có, không thì xám"""
-    for src in (os.path.join(chung.duong("du_lieu"), "clip-thu", "nguoi-noi-74s.mp4"),):
-        if os.path.isfile(src):
-            try:
-                import subprocess
-                r = subprocess.run([chung.duong("ffmpeg"), "-v", "error", "-ss", "12", "-i", src, "-frames:v", "1", "-vf",
-                                    f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-                                   capture_output=True, timeout=60, creationflags=(0x08000000 if os.name == "nt" else 0))
-                if len(r.stdout) == W * H * 3:
-                    return np.frombuffer(r.stdout, np.uint8).reshape(H, W, 3).copy()
-            except Exception:
-                pass
-    return np.full((H, W, 3), 48, np.uint8)
+XAM_NEN = 48                                   # xám phẳng khi chưa từng có khung thật (không phải gu — chỉ là "không có ảnh")
+GIAY_THU_KHUNG = (12.0, 3.0, 0.0)               # thử lấy khung ở các giây này (video ngắn hơn 12 s vẫn có khung)
+HAN_FFMPEG_GIAY = 30                            # mỗi lần lấy 1 khung — không chờ vô hạn
+
+
+def _p_nen_luu():
+    return os.path.join(chung.duong("du_lieu"), "bang-mau", "nen-khung.jpg")
+
+
+def _lay_khung_video(src, W, H, log=None):
+    """một khung RGB (H,W,3) cắt vừa W×H từ video `src` (CPU, không hwaccel) — None + log lý do nếu không lấy được"""
+    import subprocess
+    ly_do = ""
+    for giay in GIAY_THU_KHUNG:
+        try:
+            r = subprocess.run([chung.duong("ffmpeg"), "-v", "error", "-nostdin", "-ss", str(giay), "-i", src, "-frames:v", "1", "-an", "-vf",
+                                f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                               capture_output=True, timeout=HAN_FFMPEG_GIAY, creationflags=(0x08000000 if os.name == "nt" else 0))
+        except subprocess.TimeoutExpired:
+            ly_do = f"ffmpeg quá {HAN_FFMPEG_GIAY}s ở giây {giay}"
+            continue
+        except OSError as ex:                      # không chạy được ffmpeg → thử giây khác cũng vô ích
+            ly_do = f"không chạy được ffmpeg: {ex}"
+            break
+        if len(r.stdout) == W * H * 3:
+            return np.frombuffer(r.stdout, np.uint8).reshape(H, W, 3).copy()
+        ly_do = (r.stderr or b"").decode("utf-8", "replace").strip()[-160:] or f"không có khung ở giây {giay}"
+    if log:
+        log(f"bảng mẫu: không lấy được khung nền từ {os.path.basename(src)} ({ly_do}) — dùng nền khác")
+    return None
+
+
+def _luu_nen(arr, log=None):
+    """giữ khung thật cho lần vẽ sau (ghi tạm rồi thay — nhiều việc cùng lúc không đọc phải tệp dở)"""
+    p = _p_nen_luu()
+    tam = f"{p}.{os.getpid()}.tmp"
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        Image.fromarray(arr).save(tam, "JPEG", quality=90)
+        os.replace(tam, p)
+    except OSError as ex:                          # ổ đầy / không quyền: vẫn vẽ được lần này, chỉ không giữ cho lần sau
+        if log:
+            log(f"bảng mẫu: không lưu được khung nền ({ex}) — lần sau sẽ lấy lại")
+        try:
+            os.remove(tam)
+        except OSError:
+            pass
+
+
+def _doc_nen_luu(W, H, log=None):
+    p = _p_nen_luu()
+    if not os.path.isfile(p):
+        return None
+    try:
+        with Image.open(p) as im:
+            im = im.convert("RGB")
+            if im.size != (W, H):
+                im = im.resize((W, H), Image.LANCZOS)
+            return np.asarray(im, np.uint8).copy()
+    except Exception as ex:                        # tệp hỏng (mất điện giữa chừng…) → bỏ, dùng nền khác
+        if log:
+            log(f"bảng mẫu: khung nền đã lưu hỏng ({type(ex).__name__}: {ex}) — bỏ qua")
+        return None
+
+
+def _nen_khung(W, H, nguon=None, log=None):
+    """→ (ảnh RGB (H,W,3), "khung"|"xam"): khung của video `nguon` (lưu lại) → khung đã lưu lần trước → xám phẳng"""
+    if nguon:
+        if os.path.isfile(nguon):
+            arr = _lay_khung_video(nguon, W, H, log)
+            if arr is not None:
+                _luu_nen(arr, log)
+                return arr, "khung"
+        elif log:
+            log(f"bảng mẫu: không thấy video nguồn {nguon} — dùng nền khác")
+    arr = _doc_nen_luu(W, H, log)
+    if arr is not None:
+        return arr, "khung"
+    return np.full((H, W, 3), XAM_NEN, np.uint8), "xam"
+
+
+def _nen(W, H, nguon=None, log=None):
+    """nền cho bảng mẫu (giữ tên cũ): xem _nen_khung"""
+    return _nen_khung(W, H, nguon, log)[0]
 
 
 def _ctx(W=1080, H=1920):
@@ -95,12 +168,22 @@ def _ctx(W=1080, H=1920):
     return ctx
 
 
+def tham_so_xem_truoc(the):
+    """tham số dựng ẢNH XEM TRƯỚC của một mẫu: vi_du (nội dung trung tính AI đọc được) + xem_truoc (khoá BẮT BUỘC mà vi_du không mang —
+    vd cảnh trám cần tong_mau/kieu_nen, H-06 đợt 2) hoặc giá trị vẽ được thay chỗ giữ "<…>" của vi_du (vd dem-nguoc `tu`) → xem_truoc
+    THẮNG vi_du. xem_truoc KHÔNG in cho AI, không áp vào video."""
+    ts = dict(the.get("vi_du") or {})
+    xt = the.get("xem_truoc") if isinstance(the.get("xem_truoc"), dict) else {}
+    ts.update(json.loads(json.dumps(xt)))
+    return ts
+
+
 def _khung_mau(mid, ctx, nen, t_ti_le=0.75, dur=3.0):
     """ảnh RGB khung đầy đủ của mẫu tại t = t_ti_le·dur (None nếu lỗi)"""
     from dung import lop as L, mau as M
     r = M.lay(mid)
     the = r["the"]
-    sp = {"id": "thu", "kieu": "mau", "t0": 0.0, "t1": dur, "noi_dung": {"mau": mid, "tham_so": dict(the.get("vi_du") or {})},
+    sp = {"id": "thu", "kieu": "mau", "t0": 0.0, "t1": dur, "noi_dung": {"mau": mid, "tham_so": tham_so_xem_truoc(the)},
           "anim": {"vao": {"kieu": "none", "dai": 0}, "ra": {"kieu": "none", "dai": 0}}}
     if the.get("nhom") == "chuyen_canh":
         sp["t1"] = dur = 0.6
@@ -128,18 +211,22 @@ def _font(co):
     return ImageFont.load_default()
 
 
-def dam_bao(ep=False, log=None):
-    """vẽ bảng mẫu nếu chưa có cho phiên engine này → {"anh": [...], "thu_muc", "so_mau", "moi"}"""
+def dam_bao(ep=False, log=None, nguon=None):
+    """vẽ bảng mẫu nếu chưa có cho phiên engine này → {"anh": [...], "thu_muc", "so_mau", "moi", "nen"}.
+    nguon (tuỳ chọn): video dự án hiện tại — lấy một khung làm nền (1.2.23 H-16); bảng cũ vẽ trên xám được vẽ lại một lần khi có khung."""
     from dung import mau as M
     bam, ids = _bam()
     d = _thu_muc(bam)
     p_idx = os.path.join(d, "bang-mau.json")
     cu = chung.doc_json(p_idx)
-    if cu and not ep and all(os.path.isfile(x) for x in cu.get("anh", [])):
+    co_cu = bool(cu and not ep and all(os.path.isfile(x) for x in cu.get("anh", [])))
+    if co_cu and cu.get("nen") == "khung":
         return dict(cu, moi=False)
     t0 = time.time()
     W, H = 1080, 1920
-    nen = _nen(W, H)
+    nen, loai_nen = _nen_khung(W, H, nguon, log)
+    if co_cu and loai_nen == "xam":                 # bảng cũ trên xám, vẫn chưa có khung thật → dùng lại, không vẽ lại vô ích
+        return dict(cu, moi=False)
     ctx = _ctx(W, H)
     TEN_NHOM = {"canh": "CẢNH TRÁM", "the": "THẺ", "chu": "CHỮ HIỆU ỨNG", "do_hoa": "ĐỒ HOẠ CHỈ DẪN", "giao_dien": "GIAO DIỆN GIẢ",
                 "chen": "CHÈN / KHUNG", "chuyen_canh": "CHUYỂN CẢNH", "khung": "LỚP PHỦ"}
@@ -172,29 +259,35 @@ def dam_bao(ep=False, log=None):
         p = os.path.join(d, f"bang-mau-{i // moi_bang + 1}.jpg")
         s.save(p, quality=88)
         anh.append(p)
-    kq = {"anh": anh, "thu_muc": d, "so_mau": len(o), "bam": bam, "giay": round(time.time() - t0, 1), "luc": time.strftime("%Y-%m-%d %H:%M")}
+    kq = {"anh": anh, "thu_muc": d, "so_mau": len(o), "bam": bam, "giay": round(time.time() - t0, 1), "luc": time.strftime("%Y-%m-%d %H:%M"),
+          "nen": loai_nen}
     chung.ghi_json(p_idx, kq)
     if log:
         log(f"bảng mẫu: {len(o)} mẫu → {len(anh)} bảng trong {kq['giay']}s")
     return dict(kq, moi=True)
 
 
-def dai(mid, n=6, dur=3.0):
-    """ảnh dải 6 thời điểm của MỘT mẫu (xem kỹ chuyển động) — cache theo phiên engine"""
+def dai(mid, n=6, dur=3.0, nguon=None, log=None):
+    """ảnh dải 6 thời điểm của MỘT mẫu (xem kỹ chuyển động) — cache theo phiên engine + loại nền (khung thật / xám)"""
     from dung import lop as L, mau as M
     bam, _ = _bam()
     d = _thu_muc(bam)
-    p = os.path.join(d, "dai-" + mid.replace(".", "_") + ".jpg")
+    goc = "dai-" + mid.replace(".", "_")
+    p = os.path.join(d, goc + ".jpg")                 # trên khung thật
     if os.path.isfile(p):
         return p
     W, H = 1080, 1920
-    nen = _nen(W, H)
+    nen, loai_nen = _nen_khung(W, H, nguon, log)
+    if loai_nen == "xam":
+        p = os.path.join(d, goc + "-xam.jpg")
+        if os.path.isfile(p):
+            return p
     ctx = _ctx(W, H)
     r = M.lay(mid)
     if not r:
         raise KeyError(f"không có mẫu {mid}")
     the = r["the"]
-    sp = {"id": "thu", "kieu": "mau", "t0": 0.0, "t1": dur, "noi_dung": {"mau": mid, "tham_so": dict(the.get("vi_du") or {})},
+    sp = {"id": "thu", "kieu": "mau", "t0": 0.0, "t1": dur, "noi_dung": {"mau": mid, "tham_so": tham_so_xem_truoc(the)},
           "anim": {"vao": {"kieu": "fade", "dai": 0.2}, "ra": {"kieu": "none", "dai": 0}}}
     if the.get("nhom") == "chuyen_canh":
         sp["t1"] = dur = 0.6; sp["anim"] = {"vao": {"kieu": "none", "dai": 0}, "ra": {"kieu": "none", "dai": 0}}
@@ -222,5 +315,6 @@ def dai(mid, n=6, dur=3.0):
 
 
 if __name__ == "__main__":
-    kq = dam_bao(ep="--ep" in sys.argv, log=print)
-    print(json.dumps({k: kq[k] for k in ("anh", "so_mau", "giay", "moi") if k in kq}, ensure_ascii=False, indent=1))
+    _ng = sys.argv[sys.argv.index("--nguon") + 1] if "--nguon" in sys.argv[:-1] else None
+    kq = dam_bao(ep="--ep" in sys.argv, log=print, nguon=_ng)
+    print(json.dumps({k: kq[k] for k in ("anh", "so_mau", "giay", "moi", "nen") if k in kq}, ensure_ascii=False, indent=1))

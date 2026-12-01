@@ -21,6 +21,12 @@ def _ease_expr(ten, u):
         return f"(1+{c3}*pow({u}-1,3)+{c1}*pow({u}-1,2))"
     if ten == "expo":
         return f"if(gte({u},1),1,1-pow(2,-10*{u}))"
+    if ten in ("spring", "step"):                  # 1.2.22: trước rơi về linear lặng lẽ (hợp đồng cho phép, ffmpeg không có)
+        from dung import anim
+        if ten == "step":
+            return f"if(gte({u},1),1,0)"
+        e = anim.MAC_DINH["ease"]
+        return f"if(gte({u},1),1,1-exp(-{e['spring_tat_dan']}*{u})*cos(2*PI*{e['spring_tan_so']}*{u}))"
     return u
 
 
@@ -48,19 +54,34 @@ def _chuan(keyframes, ease_mac_dinh=None):
     return kfs
 
 
+def _diem_dau(kfs, truong):
+    """giá trị ĐANG CÓ lúc mỗi keyframe bắt đầu trượt (1.2.22): keyframe sau tới khi keyframe trước chưa trượt xong thì trượt tiếp
+    từ chỗ đang dừng, không nhảy về đích cũ (trước đây giật một cú khi hai keyframe chồng nhau)"""
+    from dung import anim
+    dau = [kfs[0][truong]]
+    for i in range(1, len(kfs)):
+        k0 = kfs[i - 1]
+        if k0["dai"] <= 0:
+            v = k0[truong]
+        else:
+            u = (kfs[i]["t"] - k0["t"]) / k0["dai"]
+            v = dau[i - 1] + (k0[truong] - dau[i - 1]) * anim.ease(k0["ease"], min(1.0, max(0.0, u)))
+        dau.append(v)
+    return dau
+
+
 def _piecewise(kfs, truong, bien="time"):
-    """giá trị trường theo thời gian: giữ giá trị trước, tại t_i trượt tới giá trị mới trong dai_i"""
-    gia = kfs[0][truong]
-    expr = f"{gia:.6f}"
-    for k in kfs[1:]:
-        moi = k[truong]; t = k["t"]; dai = k["dai"]
+    """giá trị trường theo thời gian: tại t_i trượt từ giá trị đang có (_diem_dau) tới giá trị mới trong dai_i"""
+    dau = _diem_dau(kfs, truong)
+    expr = f"{kfs[0][truong]:.6f}"
+    for i, k in enumerate(kfs[1:], 1):
+        moi = k[truong]; t = k["t"]; dai = k["dai"]; gia = dau[i]
         if dai <= 0:
             seg = f"{moi:.6f}"
         else:
             u = f"clip(({bien}-{t:.4f})/{dai:.4f},0,1)"
             seg = f"({gia:.6f}+({moi:.6f}-{gia:.6f})*{_ease_expr(k['ease'], u)})"
         expr = f"if(lt({bien},{t:.4f}),{expr},{seg})"
-        gia = moi
     return expr
 
 
@@ -82,21 +103,39 @@ def bieu_thuc_crop(keyframes, W, H, fps=30, ease_mac_dinh=None):
         k = kfs[0]; z = k["z"]
         return (f"{cover},crop=w='iw/{z:.5f}':h='ih/{z:.5f}':x='iw*{k['x']:.5f}-iw/{z:.5f}/2':y='ih*{k['y']:.5f}-ih/{z:.5f}/2',"
                 f"scale={W}:{H}:flags=bicubic,fps={fps}")
-    z = _piecewise(kfs, "z"); cx = _piecewise(kfs, "x"); cy = _piecewise(kfs, "y")
-    # zoompan: vùng iw/zoom × ih/zoom tại x,y (góc trên trái) → s=WxH. x,y kẹp trong [0, iw-iw/zoom].
-    zp = (f"zoompan=z='{z}':x='clip(iw*({cx})-iw/zoom/2,0,iw-iw/zoom)':y='clip(ih*({cy})-ih/zoom/2,0,ih-ih/zoom)'"
-          f":d=1:s={W}x{H}:fps={fps}")
-    return f"{cover},fps={fps},{zp}"
+    try:
+        import chung as _ch
+        co_pp = _ch.co_filter("perspective")
+    except Exception:
+        co_pp = True
+    if not co_pp:                                  # ffmpeg bản thiếu perspective (vd bản LGPL) → zoompan cũ (pixel nguyên) thay vì hỏng cảnh có zoom
+        z = _piecewise(kfs, "z"); cx = _piecewise(kfs, "x"); cy = _piecewise(kfs, "y")
+        zp = (f"zoompan=z='{z}':x='clip(iw*({cx})-iw/zoom/2,0,iw-iw/zoom)':y='clip(ih*({cy})-ih/zoom/2,0,ih-ih/zoom)'"
+              f":d=1:s={W}x{H}:fps={fps}")
+        return f"{cover},fps={fps},{zp}"
+    # 1.2.22: perspective (nội suy dưới pixel, mỗi khung) thay zoompan — zoompan cắt vùng theo pixel NGUYÊN nên zoom/pan chậm bước
+    # không đều (đo: 0,36 ↔ 1,3 px/khung xen kẽ khi đúng ra ~0,8 px) = "giật". Thời gian = số khung / fps (sau fps, bắt đầu 0).
+    bien = f"(in/{fps})"
+    z = _piecewise(kfs, "z", bien); cx = _piecewise(kfs, "x", bien); cy = _piecewise(kfs, "y", bien)
+    w_, h_ = f"W/({z})", f"H/({z})"
+    x0, y0 = f"clip(W*({cx})-{w_}/2,0,W-{w_})", f"clip(H*({cy})-{h_}/2,0,H-{h_})"
+    pp = (f"perspective=x0='{x0}':y0='{y0}':x1='{x0}+{w_}':y1='{y0}':x2='{x0}':y2='{y0}+{h_}':x3='{x0}+{w_}':y3='{y0}+{h_}'"
+          f":interpolation=cubic:sense=source:eval=frame")
+    return f"{cover},fps={fps},{pp},scale={W}:{H}:flags=bicubic"
 
 
 def gia_tri_tai(keyframes, t, ease_mac_dinh=None):
     """(z, cx, cy) tại t — bản Python, cùng công thức (dùng cho giải vị trí lớp/mặt)"""
     from dung import anim
     kfs = _chuan(keyframes, ease_mac_dinh)
-    z, cx, cy = kfs[0]["z"], kfs[0]["x"], kfs[0]["y"]
-    for k in kfs[1:]:
-        if t < k["t"]:
-            break
-        u = anim.ease(k["ease"], (t - k["t"]) / k["dai"]) if k["dai"] > 0 else 1.0
-        z += (k["z"] - z) * u; cx += (k["x"] - cx) * u; cy += (k["y"] - cy) * u
-    return z, cx, cy
+    ra = []
+    for tr in ("z", "x", "y"):                    # 1.2.22: đúng công thức _piecewise (trượt từ giá trị đang có) — lớp bám mặt khớp khung thật
+        dau = _diem_dau(kfs, tr)
+        v = kfs[0][tr]
+        for i, k in enumerate(kfs[1:], 1):
+            if t < k["t"]:
+                break
+            u = anim.ease(k["ease"], (t - k["t"]) / k["dai"]) if k["dai"] > 0 else 1.0
+            v = dau[i] + (k[tr] - dau[i]) * u
+        ra.append(v)
+    return tuple(ra)

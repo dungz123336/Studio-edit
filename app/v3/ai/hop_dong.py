@@ -6,9 +6,10 @@
         ma ∈ thieu_truong | sai_kieu | ngoai_mien | khong_biet
         duong: đường dẫn trường đúng cú pháp JSON, vd `lop[2].vi_tri.w`, `quyet_dinh.chu.co`
     kiem_quyet_dinh(qd) -> [loi]            kiem_cong_thuc(ct, khung) -> ({"loi", "canh_bao"})
-    doc_quyet_dinh(du_an, ho_so) -> (qd|None, nguon|None, loi[])      # <dự án>/quyet-dinh-kenh.json → hồ sơ → None
+    doc_quyet_dinh(du_an, ho_so) -> (qd|None, nguon|None, loi[])      # <dự án>/quyet-dinh-kenh.json MỚI (E-04) → hồ sơ → None
     luu_quyet_dinh(ho_so, qd, nguon="") -> đường tệp                 # ghi nao/ca-nhan/<hs>/quyet-dinh.json, lịch sử 20 bản
-    mau_quyet_dinh() -> dict                                           # v3/ai/quyet-dinh.mau.json (mẫu chuẩn, bộ hồi quy dùng)
+    mau_quyet_dinh() -> dict                                           # v3/ai/quyet-dinh.mau.json — CHỈ cho kiểm thử/hồi quy (E-05: giá trị trung tính,
+                                                                       #   không phải gu; KHÔNG dùng làm nền quyết định cho kênh thật)
     khuon_toi_thieu_md() -> str                                        # khuôn gọn in vào tóm tắt khi kênh chưa có quyết định
 Viết tay, không gói ngoài. Thứ tự điền trường trống của công thức (cong_thuc.py): lớp → bài học/Style Spec → quyet_dinh → lỗi thieu_truong.
 """
@@ -28,6 +29,9 @@ CAN = ("trai", "giua", "phai")
 HOA_TRON = ("normal", "screen", "add", "multiply", "overlay", "soft_light", "lighten", "darken")
 MAU_RE = re.compile(r"^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 SO_LICH_SU = 20
+# 1.2.23 (K-17): tra kho theo nghĩa cho nhạc/SFX — tranh_lap = né tệp kênh đã dùng ở các video gần đây (hết ứng viên thì bỏ né);
+# giu_quen = không né, không xếp 'ít dùng trước' (giữ tiếng thương hiệu). Không ghi = máy không áp chính sách nào (chỉ trả da_dung).
+LAP_TIENG = ("tranh_lap", "giu_quen")
 
 
 # ---------------------------------------------------------------- bộ tả khuôn (mini-schema)
@@ -92,7 +96,12 @@ CAP = ds(so(0, 1), 2, 2)
 TRANG_THAI = obj({}, mo=True)
 KD_CHU_QD = {"co": (so(10, 600), R), "dam": (nguyen(100, 900), R), "dong": (so(0.7, 2.5), R), "can": (enum(*CAN), R), "mau": (mau(), R),
              "font": (chuoi(200), R), "rong_max": (so(0.2, 1), R), "hoa": (bool_(), O), "gian": (so(-0.2, 0.5), O),
-             "vien": (DS_VIEN, O), "bong": (DS_BONG, O), "nen": (NEN_CHU, O), "gradient": (GRADIENT, O)}
+             "vien": (DS_VIEN, O), "bong": (DS_BONG, O), "nen": (NEN_CHU, O), "gradient": (GRADIENT, O),
+             "chong_mo_coi": (bool_(), O)}      # G-18: true = kéo từ xuống dòng cuối khi dòng đó chỉ 1 từ (bỏ = không can thiệp ngắt dòng)
+MUI_TEN = obj({"dai": (so(0, 20), R), "goc": (so(5, 80), R)})      # G-04: đầu mũi tên — dai = × độ dày nét, goc = nửa góc mở (độ)
+# X-LOIDOC (A-04/E-02/F-20): một đoạn LỜI ĐỌC (giọng nói AI / tệp giọng người dùng) chèn vào video
+LOI_DOC_ITEM = obj({"duong": (chuoi(600), R), "tu": (so(0, 100000), R), "den": (so(0, 100000), O), "bat_dau": (so(0, 100000), O),
+                    "db": (so(-12, 6), O), "thay_giong_goc": (bool_(), O)})
 
 # ---- QUYẾT ĐỊNH KÊNH (mục 1c; R = engine/cong_thuc đọc bắt buộc, O = tuỳ chọn — thiếu thì AI phải ghi trong công thức khi dùng tới)
 KHUON_QUYET_DINH = obj({
@@ -107,13 +116,15 @@ KHUON_QUYET_DINH = obj({
                  "chu": (obj({"co": (so(10, 300), R), "dam": (nguyen(100, 900), R), "mau": (mau(), R), "font": (chuoi(200), R),
                               "vien": (DS_VIEN, O), "bong": (DS_BONG, O), "gradient": (GRADIENT, O)}), R)}), R),
     "hinh": (obj({"fit": (enum("cover", "contain"), R), "bo": (so(0, 300), R), "vien": (VIEN_HOAC_NULL, O), "bong": (DS_BONG, O)}), O),
-    "duong": (obj({"w": (so(1, 80), R), "ve": (so(0, 5), R), "ease": (enum(*EASE), R), "mau": (mau(), O)}), R),
+    "duong": (obj({"w": (so(1, 80), R), "ve": (so(0, 5), R), "ease": (enum(*EASE), R), "mau": (mau(), O), "mui_ten": (MUI_TEN, O)}), R),
     "phu_de": (obj({"che_do": (enum("cum", "tu", "tat"), R), "toi_da_chu": (nguyen(8, 60), R), "karaoke": (bool_(), R),
                     "keo_dai": (so(0, 2), R), "lang_ngat": (so(0, 5), R), "tween": (so(0, 2), R), "nhuong_cho": (so(0, 1), R), "mau_noi": (mau(), R),
                     "hien": (enum("noi", "dan"), O), "khi_chong": (enum("doi", "an"), O), "an_khi_lop_chu": (bool_(), O),
+                    "ngat_dau_cau": (so(0, 1), O), "gop_mot_tu": (bool_(), O),     # G-04: luật gom cụm (cong_thuc bắt buộc khi che_do = cum)
                     "kieu_dang": (obj({"font": (chuoi(200), R), "co": (so(10, 400), R), "dam": (nguyen(100, 900), R), "mau": (mau(), R),
                                        "dong": (so(0.7, 2.5), R), "can": (enum(*CAN), R), "mau_noi": (mau(), O), "hoa": (bool_(), O), "gian": (so(-0.2, 0.5), O),
-                                       "rong_max": (so(0.2, 1), O), "vien": (DS_VIEN, O), "bong": (DS_BONG, O), "nen": (NEN_CHU, O), "gradient": (GRADIENT, O)}), R),
+                                       "rong_max": (so(0.2, 1), O), "vien": (DS_VIEN, O), "bong": (DS_BONG, O), "nen": (NEN_CHU, O), "gradient": (GRADIENT, O),
+                                       "chong_mo_coi": (bool_(), O)}), R),
                     "vi_tri": (VI_TRI_QD, R),
                     "anim": (obj({"vao": (DONG_TAC_QD, R), "ra": (DONG_TAC_QD, R)}), R)}), R),
     "anim": (obj({"vao": (DONG_TAC, R), "ra": (DONG_TAC, R), "so_le": (so(0, 1), R), "keyframe_dai": (so(0, 5), R),
@@ -123,21 +134,27 @@ KHUON_QUYET_DINH = obj({
     "vi_tri": (obj({"hop_mac_dinh": (obj({"hinh": (CAP, R), "py": (CAP, R), "mau": (CAP, R), "web": (CAP, R), "video": (CAP, O)}), R),
                     "cach_nhom": (so(0, 1), R), "anchor": (enum(*ANCHOR), O), "so_voi": (enum(*SO_VOI), O), "xep": (enum("doc", "ngang"), O)}), R),
     "ne_mat": (obj({"thu_toi": (so(0.3, 1), R), "noi": (so(0, 1), O)}), R),
-    "am": (obj({"nhac": (obj({"db": (so(-40, -4), R), "vao": (so(0, 10), R), "ra": (so(0, 10), R), "ne_giong": (bool_(), R)}), R),
-                "sfx": (obj({"db": (so(-40, -3), R)}), R),
+    "am": (obj({"nhac": (obj({"db": (so(-40, -4), R), "vao": (so(0, 10), R), "ra": (so(0, 10), R), "ne_giong": (bool_(), R),
+                              "muc": (obj({"nhe": (so(-40, -4), O), "vua": (so(-40, -4), O), "noi": (so(-40, -4), O)}), O)}), R),   # 1.2.22: số của từng tên mức
+                "sfx": (obj({"db": (so(-40, 0), R), "tran_db": (so(-40, 6), O), "duoi_dinh_giong_db": (hoac(NULL, so(0, 20)), O)}), R),   # 1.2.22: trần tiếng động do KÊNH đặt
                 "giong_lufs": (so(-30, -8), R), "dinh_dbtp": (so(-6, 0), R), "giong_db": (so(-6, 6), O),
+                "lap_tieng": (enum(*LAP_TIENG), O),       # 1.2.23 (K-17): chính sách lặp tiếng/nhạc qua các video — KÊNH chọn; bỏ = máy không áp
                 "sidechain": (obj({"threshold": (so(0, 1), R), "ratio": (so(1, 20), R), "attack": (so(0, 2000), R), "release": (so(0, 5000), R)}), O)}), R),
     "nen_moi": (obj({"mau": (mau(), R), "mo_sigma": (so(0, 200), R), "toi": (so(0, 1), R), "kieu": (enum("mau", "gradient", "mo"), O),
                      "mo": (so(0, 1), O), "vien_sang": (VIEN_HOAC_NULL, O)}), R),
-    "chuyen_canh": (obj({"flash_dai": (so(0, 2), R), "zoom_dai": (so(0, 2), O)}), R),
-    "cat": (obj({"nhip": (enum("nhanh", "vua", "cham"), R)}), O),
+    "chuyen_canh": (obj({"flash_dai": (so(0, 2), R), "zoom_dai": (so(0, 2), O), "zoom_z": (so(1.01, 2), O), "flash_len": (so(0.05, 0.95), O)}), R),
+    # F-13: nhịp cắt của kênh = tên (nhip) HOẶC số (lang_toi_da + lang_giu, giây) + cat_dem / bo_lap / doan_toi_thieu (cong_thuc._nhip_so đọc)
+    "cat": (obj({"nhip": (enum("nhanh", "vua", "cham"), O), "lang_toi_da": (so(0.1, 10), O), "lang_giu": (so(0, 10), O),
+                 "cat_dem": (bool_(), O), "bo_lap": (bool_(), O), "doan_toi_thieu": (so(0, 10), O)}), O),
     "bia": (obj({"so_phuong_an": (nguyen(1, 8), R),
-                 "nen": (obj({"kieu": (enum("mau", "gradient", "khung_mo", "anh", "kho"), R), "gia_tri": (bat_ky(), O), "mo": (so(0, 1), R), "toi": (so(0, 1), R)}), R),
+                 "nen": (obj({"kieu": (enum("mau", "gradient", "khung_mo", "anh", "kho"), R), "gia_tri": (bat_ky(), O), "mo": (so(0, 1), R), "toi": (so(0, 1), R),
+                              "goc": (so(-360, 360), O)}), R),     # G-21: góc gradient (độ; 0 = trái→phải, 90 = trên→dưới) — cần khi kieu gradient
                  "nguoi": (obj({"co": (so(0.3, 3), R), "x": (so(0, 1), R), "y": (so(0, 1), R), "vien_sang": (VIEN_HOAC_NULL, R),
                                 "bong": (hoac(NULL, BONG_ITEM), R), "lat": (bool_(), O)}), R),
                  "chu": (obj({"co": (so(10, 600), R), "dam": (nguyen(100, 900), R), "mau": (mau(), R), "font": (chuoi(200), R),
                               "hoa": (bool_(), O), "can": (enum(*CAN), O), "gian": (so(-0.2, 0.5), O), "dong": (so(0.7, 2.5), O), "rong_max": (so(0.2, 1), O),
-                              "vien": (DS_VIEN, O), "bong": (DS_BONG, O), "nen": (NEN_CHU, O), "gradient": (GRADIENT, O)}), R),
+                              "vien": (DS_VIEN, O), "bong": (DS_BONG, O), "nen": (NEN_CHU, O), "gradient": (GRADIENT, O),
+                              "chong_mo_coi": (bool_(), O)}), R),
                  "tuong_phan_toi_thieu": (so(1, 21), R), "de_mat_toi_da": (so(0, 1), R)}), R),
 })
 
@@ -148,7 +165,7 @@ KD_CHU = obj({"font": (chuoi(200), O), "co": (so(10, 600), O), "dam": (nguyen(10
               "vien": (ds(VIEN_ITEM), O), "bong": (ds(BONG_ITEM), O),
               "nen": (hoac(NULL, obj({"mau": (mau(), R), "dem": (ds(so(0, 200), 2, 2), O), "bo": (so(0, 200), O)})), O),
               "gradient": (hoac(NULL, obj({"mau": (ds(mau(), 2, 4), R), "goc": (so(-360, 360), R)})), O),
-              "rong_max": (so(0.2, 1), O)}, mo=True)
+              "rong_max": (so(0.2, 1), O), "chong_mo_coi": (bool_(), O)}, mo=True)
 KD_THE = obj({"hinh": (enum("pill", "rect", "circle"), O), "mau": (mau(), O), "bo": (so(0, 300), O), "dem": (ds(so(0, 200), 2, 2), O),
               "vien": (hoac(NULL, VIEN_ITEM, ds(VIEN_ITEM)), O), "bong": (ds(BONG_ITEM), O),
               "chu": (obj({"co": (so(10, 300), O), "dam": (nguyen(100, 900), O), "mau": (mau(), O), "font": (chuoi(200), O)}), O)}, mo=True)
@@ -178,7 +195,8 @@ NOI_DUNG = {
     "mau": obj({"mau": (chuoi(120), R), "tham_so": (obj({}, mo=True), O)}),
     "web": obj({}, mo=True),
 }
-THIET_KE_BIA = obj({"nen": (obj({"kieu": (enum("mau", "gradient", "khung_mo", "anh", "kho"), O), "gia_tri": (bat_ky(), O), "mo": (so(0, 1), O), "toi": (so(0, 1), O)}, mo=True), O),
+THIET_KE_BIA = obj({"nen": (obj({"kieu": (enum("mau", "gradient", "khung_mo", "anh", "kho"), O), "gia_tri": (bat_ky(), O), "mo": (so(0, 1), O), "toi": (so(0, 1), O),
+                                 "goc": (so(-360, 360), O)}, mo=True), O),      # G-21: gradient cần goc (thiết kế → quyết định bia.nen.goc → thieu_truong)
                     "nguoi": (hoac(NULL, obj({"co": (so(0.3, 3), O), "x": (so(0, 1), O), "y": (so(0, 1), O), "vien_sang": (hoac(NULL, bool_(), VIEN_ITEM), O),
                                               "bong": (hoac(NULL, bool_(), BONG_ITEM), O), "lat": (bool_(), O)})), O),   # R2: bong/vien_sang nhận dict|true|null như cong_thuc/bia.py
                     "khoi": (ds(obj({"hinh": (enum("rect", "pill", "circle"), O), "x": (so(0, 1), R), "y": (so(0, 1), R), "w": (so(0, 1), R), "h": (so(0, 1), R),
@@ -191,7 +209,8 @@ KHUON_CONG_THUC = obj({
     "y_do": (hoac(chuoi(2000), obj({}, mo=True)), O),
     "khung": (ds(nguyen(16, 8192), 2, 2), O),
     "cat": (hoac(NULL, ds(obj({"src": (nguyen(0, 99), O), "a": (so(0, 100000), R), "b": (so(0, 100000), R)}))), O),
-    "cat_tu_dong": (obj({"nhip": (enum("nhanh", "vua", "cham"), O)}, mo=True), O),
+    "cat_tu_dong": (obj({"nhip": (enum("nhanh", "vua", "cham"), O), "lang_toi_da": (so(0.1, 10), O), "lang_giu": (so(0, 10), O),
+                         "cat_dem": (bool_(), O), "bo_lap": (bool_(), O), "doan_toi_thieu": (so(0, 10), O)}, mo=True), O),
     "nhip": (enum("nhanh", "vua", "cham"), O),
     "phong_cach": (obj({"mau_nhan": (mau(), O), "mau_nhan2": (mau(), O), "mau_sang": (mau(), O), "mau_toi": (mau(), O),
                         "font": (obj({"tieu_de": (chuoi(200), O), "phu_de": (chuoi(200), O), "nhan": (chuoi(200), O)}), O), "cam_giac": (chuoi(300), O)}), O),
@@ -199,29 +218,45 @@ KHUON_CONG_THUC = obj({
     "lop": (ds(bat_ky()), R),
     "phu_de": (obj({"che_do": (enum("cum", "tu", "tat"), O), "toi_da_chu": (nguyen(8, 60), O), "karaoke": (bool_(), O), "hien": (enum("noi", "dan"), O),
                     "khi_chong": (enum("doi", "an"), O), "an_khi_lop_chu": (bool_(), O), "sua": (obj({}, mo=True), O),
+                    "ngat_dau_cau": (so(0, 1), O), "gop_mot_tu": (bool_(), O),
                     "kieu_dang": (obj({"font": (chuoi(200), O), "co": (so(10, 400), O), "dam": (nguyen(100, 900), O), "mau": (mau(), O), "mau_noi": (mau(), O),
-                                       "hoa": (bool_(), O), "vien": (ds(VIEN_ITEM), O), "bong": (ds(BONG_ITEM), O),
+                                       "hoa": (bool_(), O), "vien": (ds(VIEN_ITEM), O), "bong": (ds(BONG_ITEM), O), "chong_mo_coi": (bool_(), O),
                                        "nen": (hoac(NULL, obj({"mau": (mau(), R), "dem": (ds(so(0, 200), 2, 2), O), "bo": (so(0, 200), O)})), O)}), O),
                     "vi_tri": (VI_TRI_CT, O), "anim": (ANIM_CT, O)}), O),
     "nen_moi": (ds(obj({"t0": (so(0, 100000), O), "t1": (so(0, 100000), O),
                         "nen": (obj({"kieu": (enum("mau", "gradient", "anh", "video", "kho", "mo"), O), "gia_tri": (bat_ky(), O), "mo": (so(0, 1), O)}), O),   # R2: kieu bỏ → quyết định nen_moi.kieu → thieu_truong
                         "vien_sang": (hoac(NULL, obj({"w": (so(0, 40), O), "mau": (mau(), O)})), O)})), O),
-    "chuyen_canh": (ds(obj({"t": (so(0, 100000), R), "kieu": (enum("flash", "zoom", "cut"), R), "dai": (so(0, 2), O)})), O),
+    "chuyen_canh": (ds(obj({"t": (so(0, 100000), R), "kieu": (enum("flash", "zoom", "cut"), R), "dai": (so(0, 2), O), "z": (so(1.01, 2), O),
+                            "len": (so(0.05, 0.95), O)})), O),
     "am": (obj({"nhac": (hoac(NULL, chuoi(200), obj({"id": (chuoi(200), O), "muc": (enum("nhe", "vua", "noi", "khong"), O), "db": (so(-40, -4), O),
-                                                     "ne_giong": (bool_(), O), "vao": (so(0, 10), O), "ra": (so(0, 10), O), "bat_dau": (so(0, 100000), O)})), O),
-                "sfx": (ds(obj({"t": (so(0, 100000), R), "id": (chuoi(200), R), "db": (so(-40, 6), O)})), O),
-                "giong_db": (so(-6, 6), O)}), O),
+                                                     "ne_giong": (bool_(), O), "vao": (so(0, 10), O), "ra": (so(0, 10), O), "bat_dau": (so(0, 100000), O),
+                                                     "tu": (so(0, 100000), O), "den": (so(0, 100000), O), "lang": (ds(ds(so(0, 100000), 2, 2)), O)})), O),
+                "nhac_them": (ds(obj({"id": (chuoi(200), R), "tu": (so(0, 100000), R), "den": (so(0, 100000), O), "bat_dau": (so(0, 100000), O),
+                                     "muc": (enum("nhe", "vua", "noi"), O), "db": (so(-40, -4), O), "vao": (so(0, 10), O), "ra": (so(0, 10), O)})), O),
+                "sfx": (ds(obj({"t": (so(0, 100000), R), "id": (chuoi(200), R), "db": (so(-40, 6), O),
+                                "tu": (so(0, 600), O), "dai": (so(0.02, 60), O), "mo": (so(0, 5), O), "mo_ra": (so(0, 5), O),
+                                "loc": (obj({"thap_hz": (so(20, 20000), O), "cao_hz": (so(20, 20000), O)}), O), "cao_do": (so(-12, 12), O)})), O),
+                "loi_doc": (ds(LOI_DOC_ITEM), O),
+                "lap_tieng": (enum(*LAP_TIENG), O),       # K-17: công thức của video thắng quyết định kênh
+                "giong_db": (so(-6, 6), O),
+                # 1.3.0: xử lý giọng (trình chỉnh sửa): lọc ồn 0..1, cắt tần thấp Hz, trầm/bổng dB, nén 0..1
+                "giong_xu_ly": (obj({"loc_on": (so(0, 1), O), "cat_thap_hz": (so(0, 400), O), "tram_db": (so(-12, 12), O),
+                                     "cao_db": (so(-12, 12), O), "nen": (so(0, 1), O)}), O)}), O),
     "mau_video": (hoac(NULL, chuoi(200), obj({"lut": (chuoi(200), O), "cuong_do": (so(0, 1), O), "sang": (so(-1, 1), O), "tuong_phan": (so(-1, 1), O),
-                                              "bao_hoa": (so(-1, 1), O), "am_lanh": (so(-1, 1), O)})), O),
-    "xuat": (obj({"cao": (nguyen(720, 4320), O), "fps": (nguyen(24, 60), O)}), O),
-    "bia": (hoac(ds(PHUONG_AN_BIA, 1, 8),
-                 obj({"phuong_an": (ds(PHUONG_AN_BIA, 1, 8), O), "khung_t": (so(0, 100000), O), "thiet_ke": (THIET_KE_BIA, O)})), O),
+                                              "bao_hoa": (so(-1, 1), O), "am_lanh": (so(-1, 1), O),
+                                              "ap_lop_video": (bool_(), O),   # 1.2.24: LUT áp cả lớp video (B-roll quay cùng máy)
+                                              "lam_dep": (obj({"muot": (so(0, 1), O), "sang_da": (so(0, 1), O), "moi": (so(0, 1), O), "thon": (so(0, 1), O), "boi": (enum("khach", "ai"), O)}), O)})), O),   # 1.3.0
+    "xuat": (obj({"cao": (nguyen(720, 4320), O), "fps": (so(23.97, 60), O), "khu_nhay": (bool_(), O)}), O),   # 1.4.2: khu_nhay     # E-16: số thực (23.976/29.97/59.94 hợp lệ), khớp cheat_sheet
+    # F-06: bia null hoặc {"bo": true} = KHÔNG làm bìa (khách không cần bìa) — cong_thuc bỏ bước bìa, không bắt thiết kế
+    "bia": (hoac(NULL, ds(PHUONG_AN_BIA, 1, 8),
+                 obj({"phuong_an": (ds(PHUONG_AN_BIA, 1, 8), O), "khung_t": (so(0, 100000), O), "thiet_ke": (THIET_KE_BIA, O), "bo": (bool_(), O)})), O),
     "ghi_chu": (chuoi(2000), O),
 })
 LOP_CHUNG = {"id": (chuoi(60), O), "kieu": (enum(*KIEU_LOP), R), "t0": (so(0, 100000), R), "t1": (so(0, 100000), R),
              "vi_tri": (VI_TRI_CT, O), "anim": (ANIM_CT, O), "z": (nguyen(-10, 10), O), "ne_mat": (bool_(), O), "sau_nguoi": (bool_(), O),
              "toan_khung": (bool_(), O),           # R2: mọi kiểu lớp (kể cả chu/khoi/the) được ghi toan_khung:true → cong_thuc chép sang kế hoạch
-             "co_y": (bool_(), O), "am": (AM_LOP, O), "sfx": (AM_LOP, O)}
+             "co_y": (bool_(), O), "am": (AM_LOP, O), "sfx": (AM_LOP, O),
+             "ap_mau": (bool_(), O)}               # 1.2.24: lớp video nhận LUT màu kênh (true) / không (false); trống = theo mau_video.ap_lop_video
 
 
 # ---------------------------------------------------------------- bộ kiểm
@@ -373,7 +408,8 @@ def _kiem_lop(l, i, loi, canh_bao, khung):
         elif kieu in ("hinh", "video"):
             _kiem(kd, obj(KD_PHU, mo=True), f"{d}.kieu_dang", loi, canh_bao)
         elif kieu == "duong":
-            _kiem(kd, obj({"w": (so(1, 80), O), "mau": (mau(), O), "ve": (so(0, 5), O)}), f"{d}.kieu_dang", loi, canh_bao)
+            _kiem(kd, obj({"w": (so(1, 80), O), "mau": (mau(), O), "ve": (so(0, 5), O), "ease": (enum(*EASE), O), "mui_ten": (MUI_TEN, O)}),
+                  f"{d}.kieu_dang", loi, canh_bao)
         elif not isinstance(kd, dict):
             loi.append({"duong": f"{d}.kieu_dang", "ma": "sai_kieu", "goi_y": "phải là object"})
     vt = l.get("vi_tri")
@@ -393,7 +429,10 @@ def kiem_cong_thuc(ct, khung=None):
     if isinstance(ct.get("khung"), list) and khung and len(ct["khung"]) == 2:
         try:
             if [int(ct["khung"][0]), int(ct["khung"][1])] != [int(khung[0]), int(khung[1])]:
-                cb.append({"duong": "khung", "ma": "ngoai_mien", "goi_y": f"công thức ghi khung {ct['khung']} nhưng việc là {list(khung)} — máy dùng khung của việc"})
+                # 1.2.23 (E-03 đợt 2): khung công thức HỢP LỆ được Studio áp vào việc ở bước trộn (cau_noi._ap_khung_cong_thuc) — còn lệch
+                # chỉ khi cạnh lẻ / ngoài miền / chưa qua bước trộn (lý do cụ thể ở may_sua `khung` của chuẩn hoá)
+                cb.append({"duong": "khung", "ma": "ngoai_mien", "goi_y": f"công thức ghi khung {ct['khung']}, khung đang dựng là {list(khung)} "
+                           "(lý do ở may_sua `khung`) — muốn khung khác: `khung` [W, H] số nguyên chẵn 16..8192, Studio áp vào việc ở bước trộn"})
         except Exception:
             pass
     return {"loi": loi, "canh_bao": cb}
@@ -421,19 +460,51 @@ def duong_quyet_dinh(ho_so):
 
 
 def mau_quyet_dinh():
+    """quyet-dinh.mau.json — bộ giá trị TRUNG TÍNH (font Inter có sẵn trong gói, thang xám, không màu/font thương hiệu) CHỈ để bộ kiểm thử /
+    hồi quy chạy được (đúng khuôn). E-05 (1.2.23): KHÔNG dùng làm nền quyết định cho kênh thật — kênh chưa có quyết định thì AI viết trọn
+    quyết định theo khuôn (luồng «KÊNH CHƯA CÓ QUYẾT ĐỊNH»); mọi số/màu/font của kênh lấy từ video + yêu cầu của người dùng."""
     return chung.doc_json(os.path.join(AI_DIR, "quyet-dinh.mau.json")) or {}
 
 
-def luu_quyet_dinh(ho_so, qd, nguon="", ly_do_luu=""):
-    """ghi nao/ca-nhan/<hs>/quyet-dinh.json (tmp + replace qua chung.ghi_json) + lịch sử quyet-dinh-lich-su/<ts>.json (giữ SO_LICH_SU bản).
-    Trùng nội dung bản hiện có → không ghi lịch sử. Trả đường tệp."""
-    if not ho_so:
-        raise ValueError("thiếu tên hồ sơ")
+def _noi_dung(qd):
+    """phần NỘI DUNG của quyết định để so trùng: bỏ khoá máy (`_…`) và `phien` (máy tự đánh phiên theo hồ sơ — E-04)"""
+    return {k: v for k, v in qd.items() if not str(k).startswith("_") and k != "phien"} if isinstance(qd, dict) else qd
+
+
+class _KhoaHoSo:
+    """E-04 (1.2.23): khoá tệp <hồ sơ>/quyet-dinh.json.lock cho ĐỌC-SO-GHI quyết định kênh — hai việc cùng kênh (hoặc dựng + Góp ý kênh)
+    không giẫm nhau. Không khoá được sau `cho` giây → ghi nhật ký rõ ràng rồi vẫn làm (không treo việc)."""
+    def __init__(self, ho_so, cho=60.0):
+        self.p = duong_quyet_dinh(ho_so) + ".lock"
+        self.cho = cho
+        self.f = None
+        self.co_khoa = False
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.p), exist_ok=True)
+        self.f = open(self.p, "a+")
+        self.co_khoa = chung._khoa_tep(self.f, True, cho_toi_da=self.cho)
+        if not self.co_khoa:
+            chung.log(None, f"quyết định kênh: không khoá được {self.p} sau {int(self.cho)} s — vẫn ghi (có thể đè thay đổi của việc khác cùng lúc)")
+        return self
+
+    def __exit__(self, *a):
+        try:
+            if self.co_khoa:
+                chung._khoa_tep(self.f, False)
+        finally:
+            self.f.close()
+        return False
+
+
+def _ghi_quyet_dinh(ho_so, qd, nguon="", ly_do_luu=""):
+    """phần GHI của luu_quyet_dinh — người gọi đã giữ _KhoaHoSo. → (đường tệp, đã_ghi: bool)"""
     p = duong_quyet_dinh(ho_so)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     cu = chung.doc_json(p)
-    if cu is not None and chung.bam({k: v for k, v in cu.items() if not k.startswith("_")}) == chung.bam({k: v for k, v in qd.items() if not k.startswith("_")}):
-        return p
+    cu = cu if isinstance(cu, dict) else None
+    if cu is not None and chung.bam(_noi_dung(cu)) == chung.bam(_noi_dung(qd)):
+        return p, False
     ls = os.path.join(_p_ho_so(ho_so), "quyet-dinh-lich-su")
     os.makedirs(ls, exist_ok=True)
     if cu is not None:
@@ -443,20 +514,121 @@ def luu_quyet_dinh(ho_so, qd, nguon="", ly_do_luu=""):
         for f in cac[:-SO_LICH_SU] if len(cac) > SO_LICH_SU else []:
             try:
                 os.remove(os.path.join(ls, f))
-            except OSError:
-                pass
+            except OSError as ex:
+                chung.log(None, f"quyết định kênh: không xoá được bản lịch sử cũ {f}: {ex}")
     moi = dict(qd)
+    # E-04: phiên đánh theo HỒ SƠ (nội dung đổi → phiên hồ sơ + 1), không theo số AI ghi trong từng dự án
+    try:
+        ph_cu = int((cu or {}).get("phien") or 0)
+    except (TypeError, ValueError):
+        ph_cu = 0
+    try:
+        ph_moi = int(moi.get("phien") or 0)
+    except (TypeError, ValueError):
+        ph_moi = 0
+    moi["phien"] = max(ph_moi, ph_cu + 1, 1)
     moi["_nguon"] = nguon or moi.get("_nguon") or "ai"
     moi["_luc"] = time.strftime("%Y-%m-%d %H:%M:%S")
     if ly_do_luu:
         moi["_ly_do_luu"] = ly_do_luu
     chung.ghi_json(p, moi)
-    return p
+    return p, True
+
+
+def luu_quyet_dinh(ho_so, qd, nguon="", ly_do_luu=""):
+    """ghi nao/ca-nhan/<hs>/quyet-dinh.json (tmp + replace qua chung.ghi_json) + lịch sử quyet-dinh-lich-su/<ts>.json (giữ SO_LICH_SU bản).
+    Trùng nội dung bản hiện có (bỏ `_…`, `phien`) → không ghi. `phien` = phiên hồ sơ + 1; có khoá tệp (E-04). Trả đường tệp."""
+    if not ho_so:
+        raise ValueError("thiếu tên hồ sơ")
+    with _KhoaHoSo(ho_so):
+        return _ghi_quyet_dinh(ho_so, qd, nguon=nguon, ly_do_luu=ly_do_luu)[0]
+
+
+def _p_da_luu(du_an):
+    """dấu 'đã lưu' của quyet-dinh-kenh.json trong dự án: {bam, ho_so, phien, luc} của bản đã chuyển vào hồ sơ"""
+    return os.path.join(du_an, ".quyet-dinh-kenh.da-luu.json")
+
+
+def _bam_lich_su(ho_so):
+    """băm nội dung mọi bản trong quyet-dinh-lich-su/ (≤ SO_LICH_SU tệp)"""
+    ls = os.path.join(_p_ho_so(ho_so), "quyet-dinh-lich-su")
+    ra = set()
+    try:
+        ten = [f for f in os.listdir(ls) if f.endswith(".json")]
+    except OSError:
+        return ra
+    for f in ten:
+        j = chung.doc_json(os.path.join(ls, f))
+        if isinstance(j, dict) and isinstance(j.get("quyet_dinh"), dict):
+            ra.add(chung.bam(_noi_dung(j["quyet_dinh"])))
+    return ra
+
+
+def _qd_ho_so_hop_le(ho_so):
+    """→ (qd | None, tinh_trang): tinh_trang "ok" | "chua_co" (chưa có tệp) | "hong" (không phải JSON object — vd máy sập giữa lúc ghi)
+    | "sai_khuon" (JSON đọc được nhưng không qua kiem_quyet_dinh). qd chỉ khác None khi "ok"."""
+    p_hs = duong_quyet_dinh(ho_so)
+    if not os.path.isfile(p_hs):
+        return None, "chua_co"
+    hs = chung.doc_json(p_hs)
+    if not isinstance(hs, dict):
+        return None, "hong"
+    if kiem_quyet_dinh(hs):
+        return None, "sai_khuon"
+    return hs, "ok"
+
+
+def tep_du_an_moi(du_an, qd_du_an, ho_so):
+    """E-04 (1.2.23): quyet-dinh-kenh.json của dự án có phải quyết định MỚI (chưa chuyển vào hồ sơ) không.
+    Hồ sơ CHƯA CÓ / HỎNG / SAI KHUÔN quyết định hợp lệ → True LUÔN (bản dự án được kiểm khuôn rồi dùng + lưu lại, khôi phục hồ sơ) — kể cả khi
+    dấu .da-luu trùng băm: dấu chỉ có nghĩa 'đã chuyển' khi hồ sơ còn giữ một quyết định dùng được (vòng 2: trước đây xét dấu trước → hồ sơ
+    hỏng/mất thì cả hai nguồn đều bị bỏ, việc báo 'kênh chưa có quyết định' mãi).
+    Hồ sơ hợp lệ → False (= bản cũ, hồ sơ thắng) khi: dấu .da-luu trùng băm; hoặc trùng nội dung hồ sơ; hoặc tệp CŨ HƠN quyet-dinh.json của
+    hồ sơ VÀ đã có trong lịch sử hồ sơ (bản 1.2.22 đã lưu rồi bị Góp ý kênh / dự án khác thay). Không có hồ sơ → True (dự án tự dùng)."""
+    if not ho_so or not du_an:
+        return True
+    hs, tinh_trang = _qd_ho_so_hop_le(ho_so)
+    if hs is None:
+        return True                                  # hồ sơ chưa có / hỏng / sai khuôn → bản dự án (sẽ kiểm khuôn) thắng
+    p = os.path.join(du_an, "quyet-dinh-kenh.json")
+    p_hs = duong_quyet_dinh(ho_so)
+    b = chung.bam(_noi_dung(qd_du_an))
+    if chung.bam(_noi_dung(hs)) == b:
+        return False                                 # trùng nội dung hồ sơ → không cần ghi
+    dau = chung.doc_json(_p_da_luu(du_an))
+    if isinstance(dau, dict) and dau.get("bam") == b and str(dau.get("ho_so")) == str(ho_so):
+        # vòng 3: dấu khớp băm nhưng tệp đã được VIẾT LẠI sau lần lưu (mtime/cỡ khác dấu) = AI CHỦ Ý ghi lại quyết định này (vd người dùng bảo
+        # «quay lại cỡ chữ cũ» sau Góp ý kênh) → quyết định MỚI dù nội dung trùng bản đã chuyển. Dấu cũ (chưa có mtime) → như vòng 2: đã chuyển.
+        if dau.get("mtime") is None:
+            return False
+        try:
+            viet_lai = abs(os.path.getmtime(p) - float(dau["mtime"])) > 1e-3 or os.path.getsize(p) != int(dau.get("co", -1))
+        except (OSError, TypeError, ValueError):
+            viet_lai = False
+        return viet_lai
+    try:
+        cu_hon = os.path.getmtime(p) <= os.path.getmtime(p_hs)
+    except OSError:
+        cu_hon = False
+    return not (cu_hon and b in _bam_lich_su(ho_so))
+
+
+_TINH_TRANG_HS = {"hong": "HỎNG (không đọc được JSON — có thể do máy tắt đột ngột lúc đang ghi)",
+                  "sai_khuon": "không đúng khuôn quyết định", "chua_co": "chưa có"}
+_BO_QUA = {}            # E-04 vòng 3: dự án (abspath) → câu báo vì sao quyet-dinh-kenh.json của dự án bị bỏ qua lần đọc gần nhất
+
+
+def tin_bo_qua(du_an):
+    """E-04 vòng 3: câu báo (hoặc None) khi lần doc_quyet_dinh gần nhất của dự án BỎ QUA quyet-dinh-kenh.json (bản đã chuyển vào hồ sơ,
+    hồ sơ nay có quyết định khác) — cong_thuc đưa vào canh_bao cho AI thấy, không bỏ im lặng."""
+    return _BO_QUA.get(os.path.abspath(du_an)) if du_an else None
 
 
 def doc_quyet_dinh(du_an=None, ho_so=None, luu=True):
     """→ (qd | None, nguon | None, loi[]).
-    1) <dự án>/quyet-dinh-kenh.json (AI vừa viết) → kiểm khuôn → đạt: lưu vào hồ sơ (lịch sử 20 bản) → dùng; lỗi → (None, "du_an", loi)
+    1) <dự án>/quyet-dinh-kenh.json — CHỈ khi là quyết định MỚI (tep_du_an_moi, E-04): kiểm khuôn → đạt: (luu) lưu vào hồ sơ dưới khoá tệp
+       (lịch sử 20 bản, phiên theo hồ sơ) + ghi dấu .quyet-dinh-kenh.da-luu.json → dùng; lỗi → (None, "du_an", loi).
+       Bản đã chuyển vào hồ sơ rồi (chạy lại `nhanh tron` dự án cũ) → BỎ QUA, đọc hồ sơ: không ghi ngược đè Góp ý kênh / dự án khác.
     2) nao/ca-nhan/<hs>/quyet-dinh.json
     3) None"""
     if du_an:
@@ -467,18 +639,56 @@ def doc_quyet_dinh(du_an=None, ho_so=None, luu=True):
                     qd = json.load(f)
             except Exception as ex:
                 return None, "du_an", [{"duong": "quyet_dinh", "ma": "sai_kieu", "goi_y": f"quyet-dinh-kenh.json không phải JSON hợp lệ: {str(ex)[:120]}"}]
-            loi = kiem_quyet_dinh(qd)
-            if loi:
-                return None, "du_an", loi
-            if luu and ho_so:
-                try:
-                    luu_quyet_dinh(ho_so, qd, nguon="ai", ly_do_luu=f"AI viết trong dự án {os.path.basename(os.path.abspath(du_an))}")
-                except Exception:
-                    pass
-            return qd, "du_an", []
+            if not isinstance(qd, dict):
+                return None, "du_an", [{"duong": "quyet_dinh", "ma": "sai_kieu", "goi_y": "quyet-dinh-kenh.json phải là một đối tượng JSON {…}"}]
+            if not ho_so:
+                loi = kiem_quyet_dinh(qd)
+                return (None, "du_an", loi) if loi else (qd, "du_an", [])
+            with _KhoaHoSo(ho_so):
+                if tep_du_an_moi(du_an, qd, ho_so):
+                    loi = kiem_quyet_dinh(qd)
+                    if loi:
+                        return None, "du_an", loi
+                    _, tt = _qd_ho_so_hop_le(ho_so)
+                    if tt in ("hong", "sai_khuon"):
+                        chung.log(du_an, f"quyết định kênh: quyet-dinh.json của hồ sơ {ho_so} {_TINH_TRANG_HS[tt]} → dùng quyet-dinh-kenh.json "
+                                         f"của dự án{' và ghi lại vào hồ sơ (bản cũ cất trong quyet-dinh-lich-su nếu đọc được)' if luu else ''}")
+                    if luu:
+                        try:
+                            p_hs, _ = _ghi_quyet_dinh(ho_so, qd, nguon="ai", ly_do_luu=f"AI viết trong dự án {os.path.basename(os.path.abspath(du_an))}")
+                            ph = (chung.doc_json(p_hs) or {}).get("phien", qd.get("phien"))
+                            try:
+                                mt, co = os.path.getmtime(p), os.path.getsize(p)
+                            except OSError:
+                                mt, co = None, None
+                            # vòng 3: thêm mtime + cỡ của tệp dự án lúc lưu — AI Write lại (kể cả y nguyên) thì nhận ra là quyết định mới
+                            chung.ghi_json(_p_da_luu(du_an), {"bam": chung.bam(_noi_dung(qd)), "ho_so": str(ho_so), "phien": ph,
+                                                              "luc": time.strftime("%Y-%m-%d %H:%M:%S"), "mtime": mt, "co": co})
+                            qd = dict(qd, phien=ph)
+                        except Exception as ex:
+                            chung.log(du_an, f"quyết định kênh: KHÔNG lưu được vào hồ sơ {ho_so} ({type(ex).__name__}: {ex}) — video này vẫn dùng "
+                                             "quyet-dinh-kenh.json của dự án; các video sau của kênh CHƯA nhận quyết định này")
+                    _BO_QUA.pop(os.path.abspath(du_an), None)
+                    return qd, "du_an", []
+                # vòng 3: bỏ qua tệp dự án (bản đã chuyển, hồ sơ có quyết định khác) → KHÔNG im lặng: nhật ký + tin cho AI (cong_thuc đọc tin_bo_qua)
+                hs_, _ = _qd_ho_so_hop_le(ho_so)
+                if isinstance(hs_, dict) and chung.bam(_noi_dung(hs_)) != chung.bam(_noi_dung(qd)):
+                    tin = (f"<dự án>/quyet-dinh-kenh.json là bản đã chuyển vào hồ sơ {ho_so} trước đây; kênh nay dùng quyết định MỚI HƠN của hồ sơ "
+                           f"(phiên {hs_.get('phien')}, nguồn {hs_.get('_nguon') or '?'} — vd Góp ý kênh / dự án khác) → video này theo hồ sơ. "
+                           "Muốn quay lại bản trong dự án: Write lại quyet-dinh-kenh.json (máy nhận bản viết lại là quyết định mới)")
+                    _BO_QUA[os.path.abspath(du_an)] = tin
+                    chung.log(du_an, "quyết định kênh: " + tin)
+                else:
+                    _BO_QUA.pop(os.path.abspath(du_an), None)
     if ho_so:
-        qd = chung.doc_json(duong_quyet_dinh(ho_so))
-        if isinstance(qd, dict):
+        p_hs = duong_quyet_dinh(ho_so)
+        if os.path.isfile(p_hs):
+            qd = chung.doc_json(p_hs)
+            if not isinstance(qd, dict):
+                # vòng 2: tệp hồ sơ hỏng không còn bị coi im lặng là 'kênh chưa có quyết định'
+                return None, "ho_so", [{"duong": "quyet_dinh", "ma": "sai_kieu",
+                                        "goi_y": f"quyet-dinh.json của hồ sơ {ho_so} {_TINH_TRANG_HS['hong']} — viết lại quyết định kênh "
+                                                 "(quyet-dinh-kenh.json trong dự án, máy sẽ lưu lại vào hồ sơ) hoặc khôi phục một bản trong quyet-dinh-lich-su/"}]
             loi = kiem_quyet_dinh(qd)
             return (qd, "ho_so", []) if not loi else (None, "ho_so", loi)
     return None, None, []
@@ -505,40 +715,41 @@ def khuon_toi_thieu_md():
          "font = id kho | tên họ | đường dẫn; <a> | <b> = một trong hai dạng):"]
     for ten, (s, bat_buoc) in KHUON_QUYET_DINH[1].items():
         D.append(f'  "{ten}{"" if bat_buoc else "?"}": {_mo_ta_khuon(s)}')
-    D.append(f"Mẫu đầy đủ chép được: {os.path.join(AI_DIR, 'quyet-dinh.mau.json')}")
     return "\n".join(D)
 
 
-def _gon(spec, v):
-    """khuôn → giá trị ví dụ CHỈ khoá bắt buộc (lấy từ mẫu chuẩn); không có mẫu → <kiểu>"""
-    k = spec[0]
-    if k == "hoac":
-        for s in spec[1]:
-            if _hop_kieu(v, s):
-                return _gon(s, v)
-        return _gon(spec[1][-1], v)
-    if k == "obj":
-        return {ten: _gon(s, v.get(ten) if isinstance(v, dict) else None) for ten, (s, r) in spec[1].items() if r}
-    if k == "list":
-        return [_gon(spec[1], x) for x in v[:2]] if isinstance(v, list) else []
-    return v if v is not None else "<" + _ten_kieu(spec) + ">"
+def _py_studio():
+    """K-12: Python .venv của Studio cho lời dặn AI (tu_dien.python_studio); lỗi nạp → Python đang chạy"""
+    try:
+        from ai.tu_dien import python_studio
+        return python_studio()
+    except Exception:
+        return sys.executable
 
 
 def khuon_gon_md():
-    """khuôn GỌN (R2, ≤ ~3k ký tự) in vào tóm tắt khi kênh chưa có quyết định: CHỈ khoá BẮT BUỘC, giá trị = ví dụ từ mẫu chuẩn
-    (AI tự chọn số của kênh); khoá tuỳ chọn + kiểu/miền đầy đủ → `python v3/ai/hop_dong.py khuon` / từ điển."""
-    mau = mau_quyet_dinh()
-    D = ["Khuôn GỌN quyet-dinh.json — chỉ khoá BẮT BUỘC, giá trị dưới đây là VÍ DỤ từ mẫu chuẩn (số/màu/font là lựa chọn của bạn cho kênh; "
-         "px ở khổ 1080 / giây / tỉ lệ 0..1; màu #RRGGBB[AA]; font = id kho | tên họ | đường dẫn):"]
+    """khuôn GỌN (R2, ≤ ~3k ký tự) in vào tóm tắt khi kênh chưa có quyết định: CHỈ khoá BẮT BUỘC kèm KIỂU + MIỀN (không giá trị mẫu —
+    E-05 1.2.23: bỏ `_gon` lấy ví dụ từ mẫu); khoá tuỳ chọn + kiểu/miền đầy đủ → `"<Python của Studio>" v3/ai/hop_dong.py khuon` / từ điển
+    (K-12 1.2.23: câu dặn AI ghi đúng đường Python .venv — _py_studio()).
+    Thêm một dòng mô tả `am.loi_doc` của CÔNG THỨC (X-LOIDOC) — kiểu + miền, không giá trị."""
+    # 1.2.22: chỉ KIỂU + MIỀN, KHÔNG in giá trị ví dụ (giá trị mẫu là gu của máy — AI hay chép nguyên → mọi kênh mới giống nhau)
+    D = ["Khuôn GỌN quyet-dinh.json — chỉ khoá BẮT BUỘC, kèm KIỂU và MIỀN hợp lệ; mọi số/màu/font do bạn chọn cho kênh này từ video + yêu cầu "
+         "(px ở khổ 1080 / giây / tỉ lệ 0..1; màu #RRGGBB[AA]; font = id kho | tên họ | đường dẫn):"]
     for ten, (s, bat_buoc) in KHUON_QUYET_DINH[1].items():
         if not bat_buoc:
             continue
-        D.append(f'  "{ten}": {json.dumps(_gon(s, mau.get(ten)), ensure_ascii=False, separators=(",", ":"))}')
+        D.append(f'  "{ten}": {_mo_ta_khuon(s)}')
     tuy = [ten for ten, (s, r) in KHUON_QUYET_DINH[1].items() if not r]
-    D.append(f"Khoá tuỳ chọn ({', '.join(tuy)}; trong mục: hoa/gian/nen/gradient/vien/bong, phu_de.hien/khi_chong/an_khi_lop_chu, anim.nhoe_dong, "
-             "camera.dai, vi_tri.anchor/so_voi/xep/hop_mac_dinh.video, ne_mat.noi, am.giong_db/sidechain, nen_moi.kieu/mo/vien_sang, chuyen_canh.zoom_dai, "
-             "bia.nguoi.lat, bia.chu.*) + kiểu/miền đầy đủ: xem từ điển mục QUYẾT ĐỊNH KÊNH hoặc `python v3/ai/hop_dong.py khuon`. "
-             f"Mẫu đầy đủ chép được: {os.path.join(AI_DIR, 'quyet-dinh.mau.json')}")
+    D.append(f"Khoá tuỳ chọn ({', '.join(tuy)}; trong mục: hoa/gian/nen/gradient/vien/bong/chong_mo_coi, phu_de.hien/khi_chong/an_khi_lop_chu/"
+             "ngat_dau_cau/gop_mot_tu, anim.nhoe_dong, camera.dai, vi_tri.anchor/so_voi/xep/hop_mac_dinh.video, ne_mat.noi, duong.mau/mui_ten, "
+             "am.giong_db/sidechain/lap_tieng, nen_moi.kieu/mo/vien_sang, chuyen_canh.zoom_dai, cat.nhip/lang_toi_da/lang_giu/cat_dem/bo_lap/doan_toi_thieu, "
+             f"bia.nen.goc, bia.nguoi.lat, bia.chu.*) + kiểu/miền đầy đủ: xem từ điển mục QUYẾT ĐỊNH KÊNH hoặc `\"{_py_studio()}\" v3/ai/hop_dong.py khuon`. "
+             "Khoá tuỳ chọn nào video cần mà kênh không ghi → lỗi thieu_truong khi dùng tới (vd phu_de.ngat_dau_cau/gop_mot_tu khi phụ đề theo cụm, "
+             "duong.mui_ten khi vẽ mũi tên, bia.nen.goc khi nền bìa gradient).")
+    D.append("Công thức — chèn LỜI ĐỌC (giọng nói AI / tệp giọng người dùng gửi) vào video: "
+             f'"am.loi_doc?": {_mo_ta_khuon(KHUON_CONG_THUC[1]["am"][0][1]["loi_doc"][0])} '
+             "(duong = đường dẫn tệp âm thanh; tu/den = giây thành phẩm, den bỏ = hết tệp; bat_dau = giây trong tệp; db = lệch so với mức giọng "
+             "đích của kênh; thay_giong_goc = tắt tiếng gốc trong [tu, den]).")
     return "\n".join(D)
 
 

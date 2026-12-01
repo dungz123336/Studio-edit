@@ -41,6 +41,11 @@ def main():
         p = os.path.abspath(a[0])
         if not os.path.isfile(p):
             sys.exit(f"không thấy {p}")
+        try:                                    # GenOS: thẻ video CŨ đang trỏ đúng tệp này → trỏ sang bản đã giữ trong cac-ban/
+            import cac_ban
+            D.sua_viec(vid, lambda v: cac_ban.tro_tin_cu(v, p))
+        except Exception as ex:                 # không đổi được thì thẻ cũ vẫn mở bản mới như trước — không làm hỏng việc báo
+            print(f"(không trỏ được thẻ video cũ sang bản đã giữ: {type(ex).__name__}: {ex})")
         D.them_tin(vid, "video", ghi_chu, tep=p, bia=os.path.abspath(bia) if bia else None,
                    thu_muc=os.path.dirname(p))
     elif lenh == "anh" and a:

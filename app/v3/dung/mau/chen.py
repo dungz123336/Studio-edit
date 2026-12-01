@@ -9,19 +9,25 @@ import cv2
 import skia
 from dung import chu as _chu
 from dung.mau import dang_ky
+from dung.mau.canh import dang_ky_nhom
 from dung.mau.canh import (kep, e_out, e_io, e_back, tien, lich, muc, so, tron, voi_alpha, sk, chu_tren,
                            bang_mau, anh_chu, vua, kich, dat, p_to, p_net, rr, hop, bong, the_noi, sao, duong_gap,
-                           be_mat, ra, anh, ve_anh_phu, don_vi_goc, skia_tu_bgra, bong_chu, SAMP_LIN, SAMP_CUBIC)
+                           be_mat, ra, anh, ve_anh_phu, don_vi_goc, skia_tu_bgra, bong_chu, SAMP_LIN, SAMP_CUBIC, bong_the)
 
-THAM_SO_CHUNG = {"tong_mau": "toi | sang | kinh (toi)", "mau": "màu nhấn (vai hoặc #hex)", "mau2": "màu nhấn phụ",
+THAM_SO_CHUNG = {"tong_mau": "toi | sang | kinh — tông tấm thẻ/khung, BẮT BUỘC (máy không tự chọn)",
+                 "bong_the": "bóng tấm/khung: số 0..1 (độ đậm trên hình bóng của kênh the.bong) | {x,y,mo,mau} | list | 0 = không (bỏ trống = theo kênh)", "mau": "màu nhấn (vai hoặc #hex)", "mau2": "màu nhấn phụ",
                  "font": "vai/id font (nhan)",
                  "mau_sao": "màu sao đánh giá (vai|#hex, mặc định nhan)", "mau_but": "màu bút dạ tô dòng (vai|#hex, mặc định nhan)"}
 
 
+XEM_TRUOC_CHUNG = {"tong_mau": "toi"}         # CHỈ cho ảnh xem trước bảng mẫu (bang.tham_so_xem_truoc) — không in cho AI, không áp vào video
+
+
 def _the(**kw):
     ts = dict(THAM_SO_CHUNG); ts.update(kw.pop("tham_so", {}))
-    md = {"tong_mau": "toi"}; md.update(kw.pop("mac_dinh", {}))
-    return dict(nhom="chen", tham_so=ts, mac_dinh=md, **kw)
+    md = dict(kw.pop("mac_dinh", {}))              # H-06 (đợt 2): bỏ tong_mau "toi" mặc định — AI/kênh chọn tông (thiếu → thieu_truong ở bang_mau)
+    xt = dict(XEM_TRUOC_CHUNG); xt.update(kw.pop("xem_truoc", {}))
+    return dict(nhom="chen", tham_so=ts, mac_dinh=md, xem_truoc=xt, **kw)
 
 
 def _cho_trong(cv, c, B, x0, y0, x1, y1, r, u, chu="thiếu ảnh"):
@@ -54,9 +60,30 @@ def _hop_mat(c, W, H):
 _THE = {}
 
 
+def _mau_nen_the(c, B, nen):
+    """1.2.23 (I-05): nền thẻ đánh giá theo bảng màu video — the (tấm thẻ theo tong_mau) | vai (sang/toi/nhan/nhan2) | #hex.
+    Không còn #ffffff / #FFE3E8 hàn: "trang" (bản cũ) = vai sang của video; "hong" đã bỏ → thieu_truong để AI ghi vai/#hex."""
+    nen = str(nen or "the")
+    if nen == "the":
+        return B["the"]
+    if nen == "trang":
+        return B["sang"]
+    if nen == "hong":
+        raise c.thieu("lop.noi_dung.tham_so.nen", "nền «hong» đã bỏ từ 1.2.23 (màu hàn của người bán) — ghi the | vai màu | #hex")
+    return c.mau(nen)
+
+
+def _font_the(c):
+    """1.2.23 (I-07): font thẻ đánh giá = tham số chung `font` (tên, chữ cái avatar) + `font_than` (lời đánh giá) — trước đây hàn nhan/than"""
+    p = c.p or {}
+    return str(p.get("font") or "nhan"), str(p.get("font_than") or "than")
+
+
 def _ve_the_danh_gia(c, B, x, cw, u, nen, to_u=0.0, so_thu_tu=0):
     """một thẻ đánh giá (tên + sao + lời khen, bút dạ tuỳ chọn) hoặc thẻ ảnh → (skia.Image có bóng, lề bóng)"""
-    k = (repr(sorted(x.items())), int(cw), round(u, 3), nen, round(to_u, 2), B["nhan"], str(c.p.get("mau_sao")), str(c.p.get("mau_but")))
+    f_ten, f_than = _font_the(c)
+    k = (repr(sorted(x.items())), int(cw), round(u, 3), nen, round(to_u, 2), B["nhan"], B["nhan2"], B["sang"], B["toi"], B["the"], B["tong"],
+         str(c.p.get("mau_sao")), str(c.p.get("mau_but")), f_ten, f_than)
     if k in _THE:
         return _THE[k]
     le = int(40 * u)
@@ -68,32 +95,32 @@ def _ve_the_danh_gia(c, B, x, cw, u, nen, to_u=0.0, so_thu_tu=0):
         s = cw / img.width()
         w, h = cw, img.height() * s
         surf = skia.Surface(int(w + 2 * le), int(h + 2 * le)); cv = surf.getCanvas(); cv.clear(skia.Color4f(0, 0, 0, 0))
-        bong(cv, le, le, le + w, le + h, 22 * u, 36 * u, 0.4, dy=10 * u)
+        bong_the(cv, B, le, le, le + w, le + h, 22 * u, don_vi_goc(c))  # H-06 (đợt 2): bóng theo kênh/tham số (bong_the), không còn độ đậm/mờ hàn
         ve_anh_phu(cv, img, le, le, le + w, le + h, r=22 * u)
-        cv.drawRRect(rr(le, le, le + w, le + h, 22 * u), p_net("#ffffff", 3 * u, 0.9, False))
+        cv.drawRRect(rr(le, le, le + w, le + h, 22 * u), p_net(B["sang"], 3 * u, 0.9, False))     # 1.2.23 (I-05): viền = vai sang (hết #ffffff)
     else:
-        mau_nen = {"trang": "#ffffff", "hong": "#FFE3E8"}.get(nen) or (B["the"] if nen == "the" else c.mau(nen))
-        chu = chu_tren(mau_nen, "#1c1c20", "#ffffff")
+        mau_nen = _mau_nen_the(c, B, nen)
+        chu = chu_tren(mau_nen, B["toi"], B["sang"])          # 1.2.23 (I-05): chữ đọc rõ chọn giữa vai toi/sang của video (hết #1c1c20/#ffffff)
         phu = tron(chu, mau_nen, 0.45)
         ten = str(x.get("ten") or "")
         av = 52 * u
         r_sao = 10 * u
         n_sao = min(5, int(so(x.get("sao"), 5)))
         rong_ten = cw - 2 * pad - av - 16 * u - n_sao * r_sao * 2.3 - 10 * u
-        i_t = anh_chu(c, ten, vua(c, ten, 32 * u, rong_ten, 1, 1, co_min=18 * u, vai="nhan"), chu, vai="nhan") if ten else None
+        i_t = anh_chu(c, ten, vua(c, ten, 32 * u, rong_ten, 1, 1, co_min=18 * u, vai=f_ten), chu, vai=f_ten) if ten else None
         rong = cw - 2 * pad
-        i_c = anh_chu(c, str(x.get("chu") or ""), 30 * u, chu, vai="than", rong=rong)
+        i_c = anh_chu(c, str(x.get("chu") or ""), 30 * u, chu, vai=f_than, rong=rong)
         hd = max(av, kich(i_t)[1] if i_t else 0) if (ten or x.get("sao")) else 0
         h = 2 * pad + hd + (14 * u if hd else 0) + kich(i_c)[1]
         w = cw
         surf = skia.Surface(int(w + 2 * le), int(h + 2 * le)); cv = surf.getCanvas(); cv.clear(skia.Color4f(0, 0, 0, 0))
-        bong(cv, le, le, le + w, le + h, 24 * u, 40 * u, 0.38, dy=12 * u)
+        bong_the(cv, B, le, le, le + w, le + h, 24 * u, don_vi_goc(c))  # H-06 (đợt 2): bóng theo kênh/tham số (bong_the), không còn độ đậm/mờ hàn
         hop(cv, le, le, le + w, le + h, 24 * u, mau_nen)
         y = le + pad
         if hd:
             mau_av = (B["nhan"], B["nhan2"], tron(B["nhan"], B["nhan2"], 0.5))[so_thu_tu % 3]
             cv.drawCircle(le + pad + av / 2, y + hd / 2, av / 2, p_to(mau_av))
-            dat(cv, anh_chu(c, (ten.split()[-1][:1] if ten.split() else "★").upper(), av * 0.48, chu_tren(mau_av), vai="nhan"),
+            dat(cv, anh_chu(c, (ten.split()[-1][:1] if ten.split() else "★").upper(), av * 0.48, chu_tren(mau_av, B["toi"], B["sang"]), vai=f_ten),
                 le + pad + av / 2, y + hd / 2, "mc")
             if i_t:
                 dat(cv, i_t, le + pad + av + 16 * u, y + hd / 2, "ml")
@@ -173,29 +200,29 @@ VI_TRI_CHONG = {"quanh_nguoi": [(0.27, 0.3), (0.73, 0.4), (0.26, 0.52), (0.75, 0
                 "cot": [(0.27, 0.26), (0.27, 0.37), (0.27, 0.48), (0.27, 0.59), (0.27, 0.7), (0.27, 0.32), (0.27, 0.64)]}
 
 
-@dang_ky(**_the(
+@dang_ky_nhom(**_the(
     id="mau.chong-the", ten="Chồng thẻ đánh giá bay quanh người",
     mo_ta="Bằng chứng xã hội: nhiều thẻ đánh giá (hoặc ảnh chụp tin nhắn khách) bay vào so le quanh người, né mặt, chồng dần rồi giữ.",
     hop_nghia=["đánh giá", "khách khen", "feedback", "review", "bằng chứng", "nhiều người nói", "phản hồi"],
     tham_so={"the": "list {ten, sao 1–5, chu, anh? (ảnh chụp), t? giây hiện, to? [dòng, giây] bút dạ} | chuỗi (3–7) — lời THẬT",
              "kieu": "quanh_nguoi | coc (chồng giữa) | cot (một cột) (quanh_nguoi)", "ben": "cot: trai | phai (trai)",
-             "so_le": "giây giữa 2 thẻ (0.35)", "rong": "rộng thẻ, phần rộng hộp (0.44)", "nen": "trang | hong | the | #hex (trang)",
+             "so_le": "giây giữa 2 thẻ (0.35)", "rong": "rộng thẻ, phần rộng hộp (0.44; kiểu coc 0.62)",
+             "nen": "nền thẻ: the (tấm thẻ theo tong_mau) | vai màu (sang/toi/nhan/nhan2) | #hex (the)",
+             "font_than": "vai/id font lời đánh giá (than); tên + chữ cái avatar dùng tham số chung font",
              "vao": "bat | truot (bat)", "nghieng": "độ nghiêng ngẫu nhiên tối đa (4.5)"},
-    mac_dinh={"kieu": "quanh_nguoi", "ben": "trai", "so_le": 0.35, "rong": 0.44, "nen": "trang", "vao": "bat", "nghieng": 4.5},
-    toan_khung=True, dong=True, sfx_goi_y=["pop nhẹ", "whoosh nhẹ", "bubble"],
-    vi_du={"the": [{"ten": "Thu Trang", "sao": 5, "chu": "Áo đẹp hơn ảnh, vải mát lắm shop ơi!"},
-                   {"ten": "Minh Anh", "sao": 5, "chu": "Giao nhanh, đóng gói cẩn thận. Sẽ ủng hộ tiếp.", "to": [0, 1.4]},
-                   {"ten": "Hoàng Nam", "sao": 5, "chu": "Mua lần 3 rồi, chất lượng vẫn y như cũ."}], "so_le": 0.45}))
+    mac_dinh={"kieu": "quanh_nguoi", "ben": "trai", "so_le": 0.35, "vao": "bat", "nghieng": 4.5},   # 1.2.23: bỏ rong (I-07, để nhánh coc chạy) + nen "trang" (I-05)
+    toan_khung=True, dong=True,
+    vi_du={"the": [{"ten": "Người A", "sao": 5, "chu": "Nhận xét 1"}, {"ten": "Người B", "sao": 5, "chu": "Nhận xét 2"},
+                   {"ten": "Người C", "sao": 5, "chu": "Nhận xét 3"}]}))
 def chong_the(t, dur, W, H, c, p):
     B = bang_mau(c, p)
     ds = _ds_the(p)
     acc = np.zeros((H, W, 4), np.uint8)                 # ghép bằng OpenCV (ảnh nhân trước alpha): skia CPU xoay ảnh rất chậm
     if not ds:
         return acc
-    u = W * float(p.get("rong", 0.44)) / 400.0
     kieu = str(p.get("kieu") or "quanh_nguoi")
     vt = VI_TRI_CHONG.get(kieu, VI_TRI_CHONG["quanh_nguoi"])
-    cw = W * float(p.get("rong", 0.44 if kieu != "coc" else 0.62))
+    cw = W * float(p.get("rong") or (0.62 if kieu == "coc" else 0.44))
     u = cw / 400.0
     so_le = float(p.get("so_le", 0.35))
     ts = lich(len(ds), dur, so_le, 0.05, [d.get("t") for d in ds])
@@ -211,7 +238,7 @@ def chong_the(t, dur, W, H, c, p):
         to_u = 0.0
         if isinstance(to, (list, tuple)) and len(to) > 1:
             to_u = round(e_out(tien(t, float(to[1]), 0.45)), 2)
-        r_ = _ve_the_danh_gia(c, B, x, cw, u, str(p.get("nen") or "trang"), to_u, i)
+        r_ = _ve_the_danh_gia(c, B, x, cw, u, str(p.get("nen") or "the"), to_u, i)
         if r_ is None:
             continue
         img, le = r_
@@ -253,7 +280,8 @@ _TRANG = _chu.CacheAnh("mau.chen._TRANG")      # 1.2.21: trần RAM chung (cau_h
 
 def _trang(c, B, p, cw, u):
     """ảnh trang dài: ảnh chụp (anh) hoặc trang dựng từ thẻ đánh giá"""
-    k = (str(p.get("anh")), repr(p.get("the")), int(cw), round(u, 3), str(p.get("nen")), B["nhan"])
+    k = (str(p.get("anh")), repr(p.get("the")), int(cw), round(u, 3), str(p.get("nen")), B["nhan"], B["nhan2"], B["sang"], B["toi"], B["the"],
+         B["tong"], _font_the(c), str(p.get("mau_sao")), str(p.get("mau_but")))
     if k in _TRANG:
         return _TRANG[k]
     img = anh(c, p.get("anh"), 2600) if p.get("anh") else None
@@ -264,13 +292,14 @@ def _trang(c, B, p, cw, u):
         r_ = surf.makeImageSnapshot()
     else:
         ds = _ds_the(p) or [{"chu": "…"}]
-        anhs = [_ve_the_danh_gia(c, B, x, cw * 0.88, u, str(p.get("nen") or "trang"), 0, i) for i, x in enumerate(ds)]
+        nen_the = str(p.get("nen") or "the")
+        anhs = [_ve_the_danh_gia(c, B, x, cw * 0.88, u, nen_the, 0, i) for i, x in enumerate(ds)]
         anhs = [a for a in anhs if a is not None]
         cao = sum(a[0].height() - a[1] * 1.4 for a in anhs) + 40 * u
         lap = 1 if cao >= cw * 1.6 else int(math.ceil(cw * 1.6 / max(cao, 1)))
         H_ = int(max(cao * lap, cw * 1.6))
         surf = skia.Surface(int(cw), H_); cv = surf.getCanvas()
-        nen = tron(B["the"], "#ffffff", 0.9) if str(p.get("nen") or "trang") == "trang" else B["the"]
+        nen = tron(B["the"], _mau_nen_the(c, B, nen_the), 0.9)      # 1.2.23 (I-05): nền trang trộn về màu nền thẻ (hết #ffffff)
         cv.clear(sk(nen))
         y = 20 * u
         for _ in range(lap):
@@ -282,17 +311,18 @@ def _trang(c, B, p, cw, u):
     return r_
 
 
-@dang_ky(**_the(
+@dang_ky_nhom(**_the(
     id="mau.cuon-3d", ten="Trang dài nghiêng 3D cuộn chậm",
     mo_ta="Cho thấy NHIỀU nội dung một lúc: ảnh chụp dài (trang đánh giá, bài viết, kết quả) nghiêng phối cảnh, cuộn chậm, mờ hai đầu.",
     hop_nghia=["rất nhiều", "hàng trăm đánh giá", "danh sách dài", "kết quả tìm kiếm", "bài viết", "lướt"],
     tham_so={"anh": "ảnh chụp dài (id kho / đường dẫn)", "the": "không có ảnh: list thẻ {ten, sao, chu} | chuỗi — dựng thành trang",
              "nghieng": "ngả ra sau, độ (32)", "xoay": "lệch ngang, độ (-10)", "cuon": "phần trang cuộn qua 0..1 (0.6)",
-             "mo_mep": "phần mờ ở mép trên/dưới (0.18)", "nen": "trang | the (trang) — nền trang dựng"},
-    mac_dinh={"nghieng": 32, "xoay": -10, "cuon": 0.6, "mo_mep": 0.18, "nen": "trang"},
-    hop={"anchor": "mc", "x": 0.5, "y": 0.74, "w": 0.9, "h": 0.42}, dong=True, sfx_goi_y=["whoosh dài", "lướt giấy"],
-    vi_du={"the": [{"ten": "Lan Phương", "sao": 5, "chu": "Đóng gói đẹp, giao nhanh."}, {"ten": "Quốc Huy", "sao": 5, "chu": "Chất vải dày dặn, đúng mô tả."},
-                   {"ten": "Bảo Ngọc", "sao": 5, "chu": "Shop tư vấn nhiệt tình lắm."}, {"ten": "Tuấn Kiệt", "sao": 4, "chu": "Giá tốt so với chất lượng."}]}))
+             "mo_mep": "phần mờ ở mép trên/dưới (0.18)", "nen": "nền thẻ của trang dựng: the | vai màu | #hex (the)",
+             "font_than": "vai/id font lời đánh giá (than); tên dùng tham số chung font"},
+    mac_dinh={"nghieng": 32, "xoay": -10, "cuon": 0.6, "mo_mep": 0.18},
+    hop={"anchor": "mc"}, dong=True,
+    vi_du={"the": [{"ten": "Người A", "sao": 5, "chu": "Nhận xét 1"}, {"ten": "Người B", "sao": 5, "chu": "Nhận xét 2"},
+                   {"ten": "Người C", "sao": 5, "chu": "Nhận xét 3"}, {"ten": "Người D", "sao": 4, "chu": "Nhận xét 4"}]}))
 def cuon_3d(t, dur, W, H, c, p):
     B = bang_mau(c, p)
     ng = math.radians(kep(float(p.get("nghieng", 32)), 0, 70))
@@ -344,7 +374,7 @@ _STICKER = _chu.CacheAnh("mau.chen._STICKER")      # 1.2.21: trần RAM chung
 
 def _icon(c, ref, canh, vien_px, mau_vien):
     """icon kho (cắt viền trong suốt) + viền sticker (giãn alpha) — cache"""
-    k = (str(ref), int(canh), int(vien_px), mau_vien)
+    k = (str(ref), int(canh), int(vien_px), str(mau_vien))
     if k in _STICKER:
         return _STICKER[k]
     img = anh(c, ref, int(canh), loai="icon", cat_trong=True)
@@ -370,16 +400,16 @@ def _icon(c, ref, canh, vien_px, mau_vien):
     return img
 
 
-@dang_ky(**_the(
+@dang_ky_nhom(**_the(
     id="mau.icon-kho", ten="Icon / hình minh hoạ từ KHO (+ nhãn)",
-    mo_ta="Minh hoạ MỘT khái niệm bằng hình trong kho (id hoặc nghĩa: túi tiền, điện thoại, đám đông…), kiểu sticker viền trắng, nhãn dưới.",
+    mo_ta="Minh hoạ MỘT khái niệm bằng hình trong kho (id kho hoặc nghĩa của vật), kiểu sticker có viền (màu viền theo mau_vien / vai sang), nhãn dưới.",
     hop_nghia=["minh hoạ", "khái niệm", "tiền", "điện thoại", "ví dụ", "hình ảnh"],
-    tham_so={"icon": "id kho icon.* HOẶC nghĩa tiếng Việt/Anh (vd 'túi tiền')", "nhan": "chữ dưới icon (tuỳ)",
-             "vien": "viền sticker, phần cạnh icon (0.035; 0 = không)", "mau_vien": "màu viền sticker (#ffffff)",
+    tham_so={"icon": "id kho icon.* HOẶC nghĩa (chuỗi mô tả vật, tiếng Việt/Anh)", "nhan": "chữ dưới icon (tuỳ)",
+             "vien": "viền sticker, phần cạnh icon (0.035; 0 = không)", "mau_vien": "màu viền sticker: vai màu | #hex (trống = vai sang của video)",
              "bong_san": "bóng đổ dưới chân true/false (true)"},
-    mac_dinh={"vien": 0.035, "mau_vien": "#ffffff", "bong_san": True},
-    hop={"anchor": "mc", "x": 0.5, "y": 0.3, "w": 0.5, "h": 0.24}, dong=False, sfx_goi_y=["pop", "bubble", "boing"],
-    vi_du={"icon": "icon.bag-of-money-8631", "nhan": "Lãi gấp đôi"}))
+    mac_dinh={"vien": 0.035, "bong_san": True},
+    hop={"anchor": "mc"}, dong=False,
+    vi_du={"icon": "icon.bag-of-money-8631", "nhan": "Nhãn"}))
 def icon_kho(t, dur, W, H, c, p):
     surf, cv = be_mat(W, H)
     B = bang_mau(c, p)
@@ -395,13 +425,13 @@ def icon_kho(t, dur, W, H, c, p):
     vung_h = H - hn - 10 * u
     canh = max(64, min(W, vung_h) * 1.4)
     vien = float(p.get("vien", 0.035))
-    img = _icon(c, p.get("icon"), canh, canh * vien, str(p.get("mau_vien") or "#ffffff"))
+    img = _icon(c, p.get("icon"), canh, canh * vien, c.mau(p.get("mau_vien") or "sang"))      # 1.2.23 (I-05): hết viền #ffffff hàn
     if img is not None:
         s = min(W * 0.96 / img.width(), vung_h * 0.94 / img.height())
         w, h = img.width() * s, img.height() * s
         x0, y0 = (W - w) / 2, (vung_h - h) / 2
         if p.get("bong_san", True):
-            pb = p_to("#000000", 0.32); pb.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle, h * 0.03))
+            pb = p_to(B["toi"], 0.32); pb.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle, h * 0.03))
             cv.drawOval(skia.Rect.MakeLTRB(W / 2 - w * 0.36, y0 + h * 0.95, W / 2 + w * 0.36, y0 + h * 1.03), pb)
         cv.drawImageRect(img, skia.Rect.MakeLTRB(x0, y0, x0 + w, y0 + h), SAMP_LIN)
     else:
@@ -413,13 +443,13 @@ def icon_kho(t, dur, W, H, c, p):
         co = th / 1.15
         yy = H - hn + 14 * u
         hop(cv, W / 2 - tw / 2 - co * 0.5, yy, W / 2 + tw / 2 + co * 0.5, yy + th + co * 0.5, (th + co * 0.5) / 2,
-            B["toi"] if B["tong"] != "sang" else "#ffffff", 0.88)
+            B["toi"] if B["tong"] != "sang" else B["sang"], 0.88)
         dat(cv, i_n, W / 2, yy + co * 0.25, "tc")
     return ra(surf)
 
 
 # ---------------------------------------------------------------- ảnh trong khung
-@dang_ky(**_the(
+@dang_ky_nhom(**_the(
     id="mau.anh-khung", ten="Ảnh trong khung (polaroid / điện thoại / trình duyệt / bo góc)",
     mo_ta="Đặt ẢNH người dùng gửi đúng câu đang nói: trong khung polaroid có chú thích, màn hình điện thoại, cửa sổ trình duyệt hoặc bo góc; ảnh trôi chậm (Ken Burns).",
     hop_nghia=["ảnh sản phẩm", "ảnh chụp màn hình", "minh hoạ", "kết quả", "bằng chứng", "website", "app"],
@@ -429,8 +459,8 @@ def icon_kho(t, dur, W, H, c, p):
              "mau_vo": "màu vỏ điện thoại (toi)", "mau_vien_vo": "màu viền vỏ (viền tông)", "mau_khe": "màu khe loa/tai thỏ (toi)",
              "mau_cham": "3 màu chấm cửa sổ trình duyệt [vai|#hex ×3] ([nhan, nhan2, phụ])"},
     mac_dinh={"khung": "bo_goc", "zoom": 1.08, "lia": [0.5, 0.5]},
-    hop={"anchor": "mc", "x": 0.5, "y": 0.42, "w": 0.8, "h": 0.4}, dong=True, sfx_goi_y=["chụp ảnh", "whoosh nhẹ", "pop"],
-    vi_du={"anh": "anh.benj-villena-custom-presets-3d69", "khung": "polaroid", "chu": "Bộ màu mới ra mắt"}))
+    hop={"anchor": "mc"}, dong=True,
+    vi_du={"anh": "anh.benj-villena-custom-presets-3d69", "chu": "Chú thích"}))
 def anh_khung(t, dur, W, H, c, p):
     surf, cv = be_mat(W, H)
     B = bang_mau(c, p)
@@ -464,7 +494,7 @@ def anh_khung(t, dur, W, H, c, p):
         iw = w - 2 * bd; ih = iw / ar
         h = ih + bd + w * 0.2
         x0, y0 = (W - w) / 2, (H - h) / 2
-        bong(cv, x0, y0, x0 + w, y0 + h, 4, w * 0.05, 0.45, dy=w * 0.02)
+        bong_the(cv, B, x0, y0, x0 + w, y0 + h, 4, don_vi_goc(c))  # H-06 (đợt 2): bóng theo kênh/tham số (bong_the), không còn độ đậm/mờ hàn
         hop(cv, x0, y0, x0 + w, y0 + h, w * 0.008, m_giay)
         anh_vao(x0 + bd, y0 + bd, x0 + bd + iw, y0 + bd + ih, 2)
         if p.get("chu"):
@@ -477,7 +507,7 @@ def anh_khung(t, dur, W, H, c, p):
         w = h / ty
         x0, y0 = (W - w) / 2, (H - h) / 2
         r = w * 0.16
-        bong(cv, x0, y0, x0 + w, y0 + h, r, w * 0.08, 0.5, dy=w * 0.03)
+        bong_the(cv, B, x0, y0, x0 + w, y0 + h, r, don_vi_goc(c))  # H-06 (đợt 2): bóng theo kênh/tham số (bong_the), không còn độ đậm/mờ hàn
         hop(cv, x0, y0, x0 + w, y0 + h, r, m_vo, 1, m_vien_vo, max(1.5, w * 0.008))
         bz = w * 0.035
         anh_vao(x0 + bz, y0 + bz, x0 + w - bz, y0 + h - bz, r - bz)
@@ -487,7 +517,7 @@ def anh_khung(t, dur, W, H, c, p):
         x0, y0 = m, m
         r = min(w, h) * 0.035
         th = min(w, h) * 0.1
-        bong(cv, x0, y0, x0 + w, y0 + h, r, min(w, h) * 0.06, 0.45, dy=min(w, h) * 0.02)
+        bong_the(cv, B, x0, y0, x0 + w, y0 + h, r, don_vi_goc(c))  # H-06 (đợt 2): bóng theo kênh/tham số (bong_the), không còn độ đậm/mờ hàn
         hop(cv, x0, y0, x0 + w, y0 + h, r, B["the"])
         for k_, mau in enumerate(m_cham[:3]):
             cv.drawCircle(x0 + th * (0.45 + 0.32 * k_), y0 + th / 2, th * 0.1, p_to(c.mau(mau)))
@@ -502,9 +532,9 @@ def anh_khung(t, dur, W, H, c, p):
         w = min(aw, ah * ar); h = w / ar
         x0, y0 = (W - w) / 2, (H - h) / 2
         r = min(w, h) * 0.05
-        bong(cv, x0, y0, x0 + w, y0 + h, r, min(w, h) * 0.07, 0.45, dy=min(w, h) * 0.025)
+        bong_the(cv, B, x0, y0, x0 + w, y0 + h, r, don_vi_goc(c))  # H-06 (đợt 2): bóng theo kênh/tham số (bong_the), không còn độ đậm/mờ hàn
         anh_vao(x0, y0, x0 + w, y0 + h, r)
-        cv.drawRRect(rr(x0, y0, x0 + w, y0 + h, r), p_net("#ffffff", max(1.5, min(w, h) * 0.006), 0.5, False))
+        cv.drawRRect(rr(x0, y0, x0 + w, y0 + h, r), p_net(B["sang"], max(1.5, min(w, h) * 0.006), 0.5, False))   # 1.2.23 (I-05)
     if abs(g) > 0.01:                                    # xoay bằng OpenCV trên ảnh nhân trước alpha (skia CPU xoay ảnh lớn ~200 ms)
         a = surf2.makeImageSnapshot().toarray(colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kPremul_AlphaType)
         Mx = cv2.getRotationMatrix2D((W / 2, H / 2), -g, 1.0)
@@ -515,16 +545,17 @@ def anh_khung(t, dur, W, H, c, p):
 
 
 # ---------------------------------------------------------------- trước – sau
-@dang_ky(**_the(
+@dang_ky_nhom(**_the(
     id="mau.truoc-sau", ten="So sánh trước – sau (kéo thanh trượt)",
-    mo_ta="Hai ảnh chồng nhau, thanh trượt quét ngang lộ dần ảnh SAU rồi dừng giữa; nhãn TRƯỚC/SAU hai góc. Không có ảnh: hai mảng chữ.",
+    mo_ta="Hai ảnh chồng nhau, thanh trượt quét ngang lộ dần ảnh SAU rồi dừng giữa; nhãn hai góc nếu ghi chu_truoc/chu_sau (đúng ngôn ngữ video). Không có ảnh: hai mảng chữ.",
     hop_nghia=["trước sau", "thay đổi", "biến đổi", "kết quả", "chỉnh màu", "trước khi", "sau khi"],
-    tham_so={"truoc": "ảnh trước (id kho / đường dẫn)", "sau": "ảnh sau", "chu_truoc": "chữ thay ảnh trước / nhãn (TRƯỚC)",
-             "chu_sau": "chữ thay ảnh sau / nhãn (SAU)", "bat_dau": "giây bắt đầu quét (0.4)", "quet": "giây quét (1.4)",
+    tham_so={"truoc": "ảnh trước (id kho / đường dẫn)", "sau": "ảnh sau", "chu_truoc": "chữ thay ảnh trước / nhãn góc trái (trống = không nhãn)",
+             "chu_sau": "chữ thay ảnh sau / nhãn góc phải (trống = không nhãn)", "hoa_nhan": "true = nhãn góc in hoa (false — giữ nguyên chữ đã ghi)",
+             "bat_dau": "giây bắt đầu quét (0.4)", "quet": "giây quét (1.4)",
              "dung": "vị trí thanh khi dừng 0..1 (0.5)", "bo": "bo góc, phần cạnh ngắn (0.05)"},
-    mac_dinh={"chu_truoc": "Trước", "chu_sau": "Sau", "bat_dau": 0.4, "quet": 1.4, "dung": 0.5, "bo": 0.05},
-    hop={"anchor": "mc", "x": 0.5, "y": 0.42, "w": 0.9, "h": 0.4}, dong=True, sfx_goi_y=["whoosh trượt", "click"],
-    vi_du={"truoc": "nen.img020-6806", "sau": "anh.benj-villena-custom-presets-3d69", "chu_truoc": "Ảnh gốc", "chu_sau": "Sau chỉnh màu", "quet": 1.6}))
+    mac_dinh={"bat_dau": 0.4, "quet": 1.4, "dung": 0.5, "bo": 0.05},     # 1.2.23 (I-06): bỏ nhãn mặc định "Trước"/"Sau" tiếng Việt
+    hop={"anchor": "mc"}, dong=True,
+    vi_du={"truoc": "nen.img020-6806", "sau": "anh.benj-villena-custom-presets-3d69", "chu_truoc": "Ảnh A", "chu_sau": "Ảnh B"}))
 def truoc_sau(t, dur, W, H, c, p):
     surf, cv = be_mat(W, H)
     B = bang_mau(c, p)
@@ -534,7 +565,7 @@ def truoc_sau(t, dur, W, H, c, p):
     r = float(p.get("bo", 0.05)) * min(W, H)
     u = min(W, H) / 500.0
     ia, ib = anh(c, p.get("truoc"), int(max(W, H) * 1.1)), anh(c, p.get("sau"), int(max(W, H) * 1.1))
-    bong(cv, x0, y0, x1, y1, r, 30 * u, 0.45, dy=8 * u)
+    bong_the(cv, B, x0, y0, x1, y1, r, don_vi_goc(c))  # H-06 (đợt 2): bóng theo kênh/tham số (bong_the), không còn độ đậm/mờ hàn
 
     def mat(img, chu, mau, x_a, x_b):
         cv.save(); cv.clipRRect(rr(x0, y0, x1, y1, r), True); cv.clipRect(skia.Rect.MakeLTRB(x_a, y0, x_b, y1))
@@ -543,7 +574,8 @@ def truoc_sau(t, dur, W, H, c, p):
         else:
             cv.drawRect(skia.Rect.MakeLTRB(x0, y0, x1, y1), p_to(mau))
             co = vua(c, chu, (y1 - y0) * 0.16, (x1 - x0) * 0.8, 1, 2, vai=font)
-            dat(cv, anh_chu(c, chu, co, chu_tren(mau), vai=font, rong=(x1 - x0) * 0.8, can="giua"), (x0 + x1) / 2, (y0 + y1) / 2, "mc")
+            dat(cv, anh_chu(c, chu, co, chu_tren(mau, B["toi"], B["sang"]), vai=font, rong=(x1 - x0) * 0.8, can="giua"), (x0 + x1) / 2, (y0 + y1) / 2,
+                "mc")                                    # H-06 (đợt 2): chữ chọn giữa vai toi/sang của video (hết #111114/#ffffff)
         cv.restore()
     k = e_io(tien(t, float(p.get("bat_dau", 0.4)), float(p.get("quet", 1.4))))
     dung = kep(float(p.get("dung", 0.5)), 0, 1)
@@ -555,21 +587,21 @@ def truoc_sau(t, dur, W, H, c, p):
     xs = x0 + (x1 - x0) * kep(vt)
     mat(ia, str(p.get("chu_truoc") or ""), B["the2"], x0, xs)
     mat(ib, str(p.get("chu_sau") or ""), B["nhan"], xs, x1)
-    cv.drawRRect(rr(x0, y0, x1, y1, r), p_net("#ffffff", max(1.5, 2.5 * u), 0.35, False))
+    cv.drawRRect(rr(x0, y0, x1, y1, r), p_net(B["sang"], max(1.5, 2.5 * u), 0.35, False))     # 1.2.23 (I-05): viền/thanh/núm = vai sang, viên nhãn = vai toi
     for chu, ben, al in ((str(p.get("chu_truoc") or ""), 0, kep((xs - x0) / ((x1 - x0) * 0.25))), (str(p.get("chu_sau") or ""), 1, kep((x1 - xs) / ((x1 - x0) * 0.25)))):
         if not chu:
             continue
-        im = anh_chu(c, chu.upper(), 22 * u, "#ffffff", vai=font, gian=0.1)
+        im = anh_chu(c, chu, 22 * u, B["sang"], vai=font, hoa=bool(p.get("hoa_nhan")), gian=0.1)     # 1.2.23 (I-06): in hoa chỉ khi AI ghi hoa_nhan
         tw, th = kich(im)
         px = x0 + 18 * u if ben == 0 else x1 - 18 * u - tw - 28 * u
-        hop(cv, px, y0 + 18 * u, px + tw + 28 * u, y0 + 18 * u + th + 16 * u, (th + 16 * u) / 2, "#000000", 0.55 * al)
+        hop(cv, px, y0 + 18 * u, px + tw + 28 * u, y0 + 18 * u + th + 16 * u, (th + 16 * u) / 2, B["toi"], 0.55 * al)
         dat(cv, im, px + 14 * u, y0 + 26 * u, "tl", al)
     if 0.002 < vt < 0.998 or k > 0:
-        cv.drawLine(xs, y0, xs, y1, p_net("#ffffff", max(2, 3.5 * u), 1, False))
+        cv.drawLine(xs, y0, xs, y1, p_net(B["sang"], max(2, 3.5 * u), 1, False))
         hr = 22 * u
         cy = (y0 + y1) / 2
-        bong(cv, xs - hr, cy - hr, xs + hr, cy + hr, hr, 14 * u, 0.4)
-        cv.drawCircle(xs, cy, hr, p_to("#ffffff"))
+        bong_the(cv, B, xs - hr, cy - hr, xs + hr, cy + hr, hr, don_vi_goc(c))  # H-06 (đợt 2): bóng theo kênh/tham số (bong_the), không còn độ đậm/mờ hàn
+        cv.drawCircle(xs, cy, hr, p_to(B["sang"]))
         for s_ in (-1, 1):
             cv.drawPath(duong_gap([(xs + s_ * hr * 0.2, cy - hr * 0.35), (xs + s_ * hr * 0.55, cy), (xs + s_ * hr * 0.2, cy + hr * 0.35)]),
                         p_net(B["nhan"] if B["tong"] != "sang" else B["chu"], max(1.5, 3 * u)))

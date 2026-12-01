@@ -23,7 +23,7 @@ import cv2
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import chung as C
 
-PHIEN_BAN = 2
+PHIEN_BAN = 3                    # 1.2.23: px theo khung bản ghi đúng tỉ lệ nguồn (J-06), trường không đo → ai_quyet (J-04)
 FPS_DAY = 15                     # 1.2.21: 30 → 15 cho vệt không "lớn dần"
 FPS_LON_DAN = 30                 # vệt lớn dần (gõ chữ / từng từ / mặt nạ) giữ 30 để đếm từ/ký tự từng khung
 CANH_DAY = 600
@@ -115,7 +115,7 @@ def _nhoe_dong(do, kieu):
 
 
 def _dich_chuyen(do, hop_px_1080, kieu):
-    """chuỗi hộp (chuẩn hoá theo hộp đủ) → quãng dịch (px@1080) từ khung hiện đầu tới đủ: (dx, dy)"""
+    """chuỗi hộp (chuẩn hoá theo hộp đủ) → quãng dịch (px theo hộp `hop_px_1080` truyền vào — 1.2.23: px khung bản ghi) từ khung hiện đầu tới đủ: (dx, dy)"""
     ch = [c for c in (do.get("chuoi") or []) if c.get("x") is not None and c.get("alpha", 0) > 0.15]
     if not ch:
         return 0.0, 0.0
@@ -127,68 +127,127 @@ def _dich_chuyen(do, hop_px_1080, kieu):
     return round(float(-dx), 0), round(float(-dy), 0)
 
 
+def _dai_do(do):
+    """thời lượng ĐO được (giây) hoặc None — không kẹp sàn/trần của máy"""
+    try:
+        d = float(do.get("dai"))
+    except (TypeError, ValueError):
+        return None
+    return round(d, 2) if d > 0 else None
+
+
+def _chuan_anim(v, thieu):
+    """bỏ khoá None, ghi danh sách trường máy KHÔNG đo được vào `ai_quyet` (AI / kênh quyết, không có số máy tự đặt)"""
+    v = {k: x for k, x in v.items() if x is not None}
+    thieu = [k for k in thieu if k]
+    if thieu:
+        v["ai_quyet"] = sorted(set(thieu))
+    return v
+
+
+_HUONG_SLIDE = {"tu_tren": "tu_tren", "tu_duoi": "tu_duoi", "tu_trai": "tu_trai", "tu_phai": "tu_phai"}
+
+
+def _quang_slide(do, hop_px, dai_dong):
+    """quãng trượt ĐO được (px khung bản ghi) → (dx, dy) hoặc None: chuỗi hộp (_dich_chuyen) trước; không đủ thì độ dịch lớn nhất đo được
+    `dac_trung.dich_max_theo_cao` × cao hộp theo hướng đo (số đo của _do_chuyen_dong, không phải hệ số máy chọn)"""
+    dx, dy = _dich_chuyen(do, hop_px, "slide")
+    if abs(dx) >= 8 or abs(dy) >= 8:
+        return dx, dy
+    m = (do.get("dac_trung") or {}).get("dich_max_theo_cao")
+    hg = do.get("huong")
+    if m and hg in _HUONG_SLIDE and dai_dong:
+        q = float(m) * float(dai_dong)
+        return {"tu_tren": (0, -q), "tu_duoi": (0, q), "tu_trai": (-q, 0), "tu_phai": (q, 0)}[hg]
+    return None
+_HUONG_WIPE = {"trai_sang_phai": "phai", "phai_sang_trai": "trai", "tren_xuong": "xuong", "duoi_len": "len"}
+
+
 def _engine_vao(do, hop_px, dai_dong):
-    """số đo _do_chuyen_dong → anim.vao của engine + nhoe_dong"""
+    """số đo _do_chuyen_dong → anim.vao (khoá engine) + nhoe_dong.
+    1.2.23 (J-04): CHỈ số đo. Trường máy không đo được (biên độ blur, tỉ lệ pop đầu, quãng slide, nhịp từng từ, ease…) → bỏ trống và ghi
+    vào `ai_quyet`; trước đây máy tự điền blur 14 / pop 1,25–0,6 / slide 2×dòng / từng từ fade y10 out / ease out — gu của máy đi qua
+    ngữ pháp vào video khách. Kiểu chuyển động, hướng, thời lượng, ease khớp đường cong, vượt đích là SỐ ĐO thật."""
     kieu = do.get("kieu")
-    dai = float(do.get("dai") or 0.0)
-    ease = do.get("ease") or "out"
+    dai = _dai_do(do)
+    ease = do.get("ease")
     dac = do.get("dac_trung") or {}
-    v = {"kieu": "fade", "dai": round(max(0.08, dai), 2), "ease": ease, "tu": {"opacity": 0}}
     nhoe = 0.0
     if kieu in (None, "khong_do_duoc"):
         return None, 0.0
     if kieu == "none":
         return {"kieu": "none", "dai": 0}, 0.0
+    vuot = (dac.get("vuot") or 0) > 0.03                   # đo được vượt đích → đường cong back (số đo, không phải chọn gu)
     if kieu == "pop":
-        s0 = float(dac.get("ti_le_dau") or (1.25 if do.get("huong") == "tu_to" else 0.6))
-        v = {"kieu": "pop", "dai": round(max(0.1, dai), 2), "ease": ("back" if dac.get("vuot", 0) > 0.03 else ease), "tu": {"scale": round(s0, 2), "opacity": 0}}
+        s0 = dac.get("ti_le_dau")
+        tu = {"opacity": 0}
+        if s0:
+            tu["scale"] = round(float(s0), 2)
+        v = _chuan_anim({"kieu": "pop", "dai": dai, "ease": ("back" if vuot else ease), "tu": tu, "huong": do.get("huong")},
+                        ["dai" if dai is None else "", "ease" if not (vuot or ease) else "", "" if s0 else "tu.scale"])
         nhoe = _nhoe_dong(do, "pop")
     elif kieu == "slide":
-        dx, dy = _dich_chuyen(do, hop_px, "slide")
-        if abs(dx) < 8 and abs(dy) < 8:               # máy ghi slide nhưng không đo được quãng → theo hướng, quãng = 2 cao dòng
-            hd = {"tu_tren": (0, -2 * dai_dong), "tu_duoi": (0, 2 * dai_dong), "tu_trai": (-2 * dai_dong, 0), "tu_phai": (2 * dai_dong, 0)}
-            dx, dy = hd.get(do.get("huong"), (0, -2 * dai_dong))
-        v = {"kieu": "slide", "dai": round(max(0.1, dai), 2), "ease": ("back" if dac.get("vuot", 0) > 0.03 else ease), "tu": {"x": int(dx), "y": int(dy), "opacity": 0}}
+        q = _quang_slide(do, hop_px, dai_dong)
+        tu = {"opacity": 0}
+        do_duoc = q is not None
+        if do_duoc:
+            tu.update(x=int(round(q[0])), y=int(round(q[1])))
+        v = _chuan_anim({"kieu": "slide", "dai": dai, "ease": ("back" if vuot else ease), "tu": tu, "huong": _HUONG_SLIDE.get(do.get("huong"))},
+                        ["dai" if dai is None else "", "ease" if not (vuot or ease) else "", "" if do_duoc else "tu.x", "" if do_duoc else "tu.y"])
         nhoe = _nhoe_dong(do, "slide")
     elif kieu == "blur":
-        v = {"kieu": "blur", "dai": round(max(0.1, dai), 2), "ease": ease, "tu": {"blur": 14, "opacity": 0}}
+        v = _chuan_anim({"kieu": "blur", "dai": dai, "ease": ease, "tu": {"opacity": 0}}, ["dai" if dai is None else "", "" if ease else "ease", "tu.blur"])
     elif kieu == "typewriter":
-        v = {"kieu": "typewriter", "dai": round(max(0.15, dai), 2), "ease": "linear"}
+        v = _chuan_anim({"kieu": "typewriter", "dai": dai, "ease": ease, "ky_tu_moi_giay": dac.get("ky_tu_moi_giay")},
+                        ["dai" if dai is None else "", "" if ease else "ease"])
     elif kieu == "word_by_word":
-        v = {"kieu": "fade", "dai": round(max(0.08, min(0.3, dac.get("giay_moi_tu") or 0.15)), 2), "ease": "out", "tu": {"opacity": 0, "y": 10},
-             "_tach": "tu", "_so_le": round(float(dac.get("giay_moi_tu") or 0.2), 2)}
+        gmt = dac.get("giay_moi_tu")
+        v = _chuan_anim({"kieu": "fade", "ease": ease, "tu": {"opacity": 0}, "_tach": "tu",
+                         "_so_le": round(float(gmt), 2) if gmt else None, "do_may": "word_by_word"},
+                        ["dai", "" if ease else "ease", "" if gmt else "so_le"])
     elif kieu == "mask_reveal":
-        hd = {"trai_sang_phai": "phai", "phai_sang_trai": "trai", "tren_xuong": "xuong", "duoi_len": "len"}
-        v = {"kieu": "wipe", "dai": round(max(0.1, dai), 2), "ease": ease, "huong": hd.get(do.get("huong"), "phai")}
+        hg = _HUONG_WIPE.get(do.get("huong"))
+        v = _chuan_anim({"kieu": "wipe", "dai": dai, "ease": ease, "huong": hg}, ["dai" if dai is None else "", "" if ease else "ease", "" if hg else "huong"])
     elif kieu == "doi_ky_tu":
-        v = {"kieu": "typewriter", "dai": round(max(0.15, dai), 2), "ease": "linear", "_do_may": "doi_ky_tu"}
+        v = _chuan_anim({"kieu": "typewriter", "dai": dai, "ease": ease, "_do_may": "doi_ky_tu"}, ["dai" if dai is None else "", "" if ease else "ease"])
     elif kieu == "fade":
-        v = {"kieu": "fade", "dai": round(max(0.08, dai), 2), "ease": ease, "tu": {"opacity": 0}}
+        v = _chuan_anim({"kieu": "fade", "dai": dai, "ease": ease, "tu": {"opacity": 0}}, ["dai" if dai is None else "", "" if ease else "ease"])
+    else:                                                  # kiểu đo mới engine chưa có tên → ghi nguyên tên đo, AI quyết cách dựng
+        v = _chuan_anim({"kieu": None, "do_may": kieu, "dai": dai, "ease": ease}, ["kieu"])
     if dac.get("kem_fade") and "tu" in v:
         v["tu"]["opacity"] = 0
     return v, nhoe
 
 
 def _engine_ra(do, hop_px, dai_dong):
+    """số đo lúc RA → anim.ra (khoá engine); như _engine_vao: chỉ số đo, thiếu → `ai_quyet` (trước: slide −3×dòng, pop 0,7, blur 14, ease in)"""
     if not do or do.get("kieu") in (None, "khong_do_duoc"):
         return None
-    kieu = do.get("kieu"); dai = float(do.get("dai") or 0.0); ease = do.get("ease") or "in"
+    kieu = do.get("kieu"); dai = _dai_do(do); ease = do.get("ease")
     if kieu == "none":
         return {"kieu": "none", "dai": 0}
     if kieu == "slide":
-        dx, dy = _dich_chuyen(do, hop_px, "slide")
-        if abs(dx) < 8 and abs(dy) < 8:
-            hd = {"tu_tren": (0, -2 * dai_dong), "tu_duoi": (0, 2 * dai_dong), "tu_trai": (-2 * dai_dong, 0), "tu_phai": (2 * dai_dong, 0)}
-            dx, dy = hd.get(do.get("huong"), (-3 * dai_dong, 0))
-        return {"kieu": "slide", "dai": round(max(0.1, dai), 2), "ease": ease, "toi": {"x": int(dx), "y": int(dy), "opacity": 0}}
+        q = _quang_slide(do, hop_px, dai_dong)
+        toi = {"opacity": 0}
+        do_duoc = q is not None
+        if do_duoc:
+            toi.update(x=int(round(q[0])), y=int(round(q[1])))
+        return _chuan_anim({"kieu": "slide", "dai": dai, "ease": ease, "toi": toi, "huong": _HUONG_SLIDE.get(do.get("huong"))},
+                           ["dai" if dai is None else "", "" if ease else "ease", "" if do_duoc else "toi.x", "" if do_duoc else "toi.y"])
     if kieu == "pop":
-        s0 = float((do.get("dac_trung") or {}).get("ti_le_dau") or 0.7)
-        return {"kieu": "pop", "dai": round(max(0.1, dai), 2), "ease": ease, "toi": {"scale": round(s0, 2), "opacity": 0}}
+        s0 = (do.get("dac_trung") or {}).get("ti_le_dau")
+        toi = {"opacity": 0}
+        if s0:
+            toi["scale"] = round(float(s0), 2)
+        return _chuan_anim({"kieu": "pop", "dai": dai, "ease": ease, "toi": toi}, ["dai" if dai is None else "", "" if ease else "ease", "" if s0 else "toi.scale"])
     if kieu == "blur":
-        return {"kieu": "blur", "dai": round(max(0.1, dai), 2), "ease": ease, "toi": {"blur": 14, "opacity": 0}}
+        return _chuan_anim({"kieu": "blur", "dai": dai, "ease": ease, "toi": {"opacity": 0}}, ["dai" if dai is None else "", "" if ease else "ease", "toi.blur"])
     if kieu == "mask_reveal":
-        return {"kieu": "wipe", "dai": round(max(0.1, dai), 2), "ease": ease}
-    return {"kieu": "fade", "dai": round(max(0.08, dai), 2), "ease": ease, "toi": {"opacity": 0}}
+        hg = _HUONG_WIPE.get(do.get("huong"))
+        return _chuan_anim({"kieu": "wipe", "dai": dai, "ease": ease, "huong": hg}, ["dai" if dai is None else "", "" if ease else "ease", "" if hg else "huong"])
+    # fade (và kiểu biến mất dần theo chữ — typewriter / word_by_word / doi_ky_tu: ghi tên đo được ở do_may)
+    return _chuan_anim({"kieu": "fade", "dai": dai, "ease": ease, "toi": {"opacity": 0}, "do_may": (kieu if kieu != "fade" else None)},
+                       ["dai" if dai is None else "", "" if ease else "ease"])
 
 
 def _lon_dan(v):
@@ -431,41 +490,85 @@ def _quet_nen(video, info, log):
 
 
 # ─────────────────────────────────────────────────────────────── 4) tiếng động (onset) quanh lúc lớp vào
-def _onset_am(video, log):
-    """wav mono 16k → mốc bật tiếng (spectral flux dải 2–8 kHz, nơi whoosh/click/ting nổi hơn giọng) + độ mạnh. Tệp tạm xoá sau khi dùng."""
-    tmp = os.path.join(os.environ.get("TEMP") or "/tmp", f"bg-am-{C.bam(video)[:10]}-{os.getpid()}.wav")
+def _am16_co_san(video, thu_muc):
+    """am16.wav mà cau_noi._hoc_tang2 đã tách cho Whisper (<thu_muc>/_loi/am16.wav) — chỉ dùng khi am16.json có dấu hoàn tất khớp
+    tệp mẫu (cỡ + mtime) và cỡ wav (cùng luật của _am16_mau); không thì None"""
+    if not thu_muc:
+        return None
+    am16 = os.path.join(thu_muc, "_loi", "am16.wav")
+    if not os.path.isfile(am16):
+        return None
     try:
+        st = os.stat(video)
+        ghi = C.doc_json(os.path.join(thu_muc, "_loi", "am16.json"), {}) or {}
+        if isinstance(ghi, dict) and ghi.get("mau") == [int(st.st_size), int(st.st_mtime)] and ghi.get("co") == os.path.getsize(am16):
+            return am16
+    except (OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _flux_khuc(x, N=512, H=160, sr=16000, khuc_giay=60.0):
+    """spectral flux theo KHÚC (J-05): x int16 mono → (e_cao, e_thap) mỗi khung 10 ms. Mỗi khúc ~60 s: rfft float32 trên view khung của
+    khúc → RAM đỉnh ~ vài chục MB bất kể độ dài mẫu (trước: cả bài một lần — mẫu 60 phút ~3 GB). Kết quả trùng cách cũ (cùng khung/cửa sổ)."""
+    win = np.hanning(N).astype(np.float32)
+    nfr = (len(x) - N) // H
+    f = np.fft.rfftfreq(N, 1 / sr)
+    cao = (f >= 2000) & (f <= 8000); thap = (f >= 80) & (f < 2000)
+    e_cao = np.empty(max(0, nfr), np.float64); e_thap = np.empty(max(0, nfr), np.float64)
+    m = max(1, int(khuc_giay * sr / H))
+    for i0 in range(0, nfr, m):
+        i1 = min(nfr, i0 + m)
+        seg = x[i0 * H: (i1 - 1) * H + N].astype(np.float32) / 32768.0
+        fr = np.lib.stride_tricks.as_strided(seg, shape=(i1 - i0, N), strides=(seg.strides[0] * H, seg.strides[0]))
+        S = np.abs(np.fft.rfft(fr * win, axis=1))
+        e_cao[i0:i1] = S[:, cao].sum(1); e_thap[i0:i1] = S[:, thap].sum(1)
+    return e_cao, e_thap
+
+
+def _onset_am(video, log, thu_muc=None, dur=None, co_am=None):
+    """wav mono 16k → mốc bật tiếng (spectral flux dải 2–8 kHz, nơi whoosh/click/ting nổi hơn giọng) + độ mạnh.
+    1.2.23: · J-05 dùng lại <thu_muc>/_loi/am16.wav (cau_noi đã tách cho Whisper, có dấu hoàn tất) thay vì tách lần nữa; FFT theo khúc
+            · T4-05 tách tiếng qua chung.chay_ffmpeg (canh ĐỨNG IM — không chờ vô hạn); lỗi ghi rõ vào nhật ký, mẫu không tiếng → báo
+            Tệp tạm xoá sau khi dùng."""
+    if co_am is False:
+        log("  (onset âm: video mẫu không có luồng tiếng — bỏ phần tiếng động)")
+        return []
+    am = _am16_co_san(video, thu_muc)
+    tmp = None
+    try:
+        if am is None:
+            tmp = os.path.join(os.environ.get("TEMP") or os.environ.get("TMPDIR") or "/tmp", f"bg-am-{C.bam(video)[:10]}-{os.getpid()}.wav")
+            ma, err = C.chay_ffmpeg([C.duong("ffmpeg"), "-v", "error", "-y", "-nostdin", "-i", video, "-ac", "1", "-ar", "16000", "-vn", tmp],
+                                    None, "tách tiếng mẫu cho onset (bản ghi)", dur=dur or None)
+            if ma != 0 or not os.path.isfile(tmp):
+                log(f"  (onset âm: tách tiếng lỗi (mã {ma}): {' '.join((err or '').split())[-200:]} — bản ghi không có mốc tiếng động)")
+                return []
+            am = tmp
         try:
-            subprocess.run([C.duong("ffmpeg"), "-v", "error", "-y", "-i", video, "-ac", "1", "-ar", "16000", "-vn", tmp], check=True,
-                           creationflags=(0x08000000 if os.name == "nt" else 0))
-            with wave.open(tmp) as w:
-                n = w.getnframes(); x = np.frombuffer(w.readframes(n), np.int16).astype(np.float32) / 32768.0
+            with wave.open(am) as w:
+                n = w.getnframes(); x = np.frombuffer(w.readframes(n), np.int16)
         except Exception as ex:
-            log(f"  (onset âm: {ex})")
+            log(f"  (onset âm: đọc wav lỗi {type(ex).__name__}: {ex} — bản ghi không có mốc tiếng động)")
             return []
     finally:
         try:
-            if os.path.isfile(tmp):
+            if tmp and os.path.isfile(tmp):
                 os.remove(tmp)
         except OSError:
             pass
     N, H = 512, 160                      # 10 ms bước
     if len(x) < N * 4:
         return []
-    win = np.hanning(N).astype(np.float32)
-    nfr = (len(x) - N) // H
-    fr = np.lib.stride_tricks.as_strided(x, shape=(nfr, N), strides=(x.strides[0] * H, x.strides[0]))
-    S = np.abs(np.fft.rfft(fr * win, axis=1))
-    f = np.fft.rfftfreq(N, 1 / 16000)
-    cao = (f >= 2000) & (f <= 8000); thap = (f >= 80) & (f < 2000)
-    e_cao = S[:, cao].sum(1); e_thap = S[:, thap].sum(1)
+    e_cao, e_thap = _flux_khuc(x, N, H)
     flux = np.maximum(0, np.diff(e_cao, prepend=e_cao[0]))
     nen = np.convolve(flux, np.ones(50) / 50, mode="same") + 1e-6
     r = flux / nen
+    tv_cao = float(np.median(e_cao))
     ra = []
     i = 1
     while i < len(r) - 1:
-        if r[i] > 4.0 and r[i] >= r[i - 1] and r[i] >= r[i + 1] and e_cao[i] > 1.5 * np.median(e_cao):
+        if r[i] > 4.0 and r[i] >= r[i - 1] and r[i] >= r[i + 1] and e_cao[i] > 1.5 * tv_cao:
             ti = i * H / 16000
             ti_le = float(e_cao[i] / max(e_thap[i], 1e-6))
             ra.append({"t": round(ti, 2), "manh": round(float(min(r[i], 30.0)), 1), "cao_so_thap": round(ti_le, 2)})
@@ -476,9 +579,13 @@ def _onset_am(video, log):
 
 
 # ─────────────────────────────────────────────────────────────── 5) dịch sang lớp engine
-# CHỖ GIỮ cho BẢN CHÉP DỰNG LẠI SO GỐC (dung_lai) — họ font theo độ đậm đo được (TÊN HỌ, không phải id băm trong kho):
-# KHÔNG phải gu và KHÔNG đi vào video của khách: ngữ pháp chỉ mang "đậm/vừa/mảnh" + font_goi_y, AI tự chọn họ font khi dựng.
-FONT_THEO_DAM = {"dam": "Be Vietnam Pro", "vua": "Be Vietnam Pro", "manh": "Be Vietnam Pro"}
+def khung_ban_ghi(W, H):
+    """J-06 (1.2.23): khung px của bản ghi = ĐÚNG tỉ lệ nguồn, cạnh ngắn 1080 (dọc 1080×1920, ngang 1920×1080, 4:5 1080×1350, vuông 1080×1080).
+    Trước đây ép 9:16/16:9 và quy cỡ chữ theo cao 1920 cho mọi tỉ lệ → mẫu ngang chữ to ~1,78×, mẫu 4:5 lệch vị trí."""
+    W, H = max(1, int(W or 1080)), max(1, int(H or 1920))
+    if W <= H:
+        return 1080, int(round(1080 * H / W / 2)) * 2
+    return int(round(1080 * W / H / 2)) * 2, 1080
 
 
 def _font_goi_y(d):
@@ -498,14 +605,13 @@ def _font_goi_y(d):
 
 
 def _font_engine(d):
-    """→ (TÊN HỌ font cho bản chép, độ đậm = SỐ ĐO dam_uoc làm tròn trăm; thiếu số đo → theo bậc đậm/vừa/mảnh)"""
+    """→ (họ font, độ đậm). 1.2.23 (J-04): máy KHÔNG thấy họ font → None (AI xác nhận qua `font_goi_y` + ảnh cận chữ; trước đây
+    ghi cứng "Be Vietnam Pro" — gu của người bán). Độ đậm = SỐ ĐO dam_uoc làm tròn trăm; không đo được → None."""
     t = d["tinh"]
     dam = t.get("dam_uoc")
     if dam:
-        dam = int(min(900, max(300, round(float(dam) / 100) * 100)))
-        ho = FONT_THEO_DAM["dam" if dam >= 650 else "vua" if dam >= 450 else "manh"]
-        return ho, dam
-    return FONT_THEO_DAM["vua"], None            # không đo được nét → KHÔNG bịa số đậm (bản engine điền lúc ghi ra, có ghi may_sua)
+        return None, int(min(900, max(300, round(float(dam) / 100) * 100)))
+    return None, None
 
 
 def _cach_dong_do(c, W, H):
@@ -527,7 +633,10 @@ def _cach_dong_do(c, W, H):
 
 def _lop_cum(c, W, H, mat_tb):
     """cụm → lớp `khoi` của engine (mỗi dòng anim riêng, tre, xoay, dx/dy so với dòng đầu). Dòng mang SỐ ĐO trong `_do`;
-    viền/bóng/cách dòng KHÔNG ghi giá trị gu vào dòng — ghi_ra dịch sang engine từ số đo."""
+    viền/bóng/cách dòng KHÔNG ghi giá trị gu vào dòng — ghi_ra dịch sang engine từ số đo.
+    1.2.23: px = px của khung bản ghi (khung_ban_ghi: đúng tỉ lệ nguồn, cạnh ngắn 1080) — `co`, hộp, dx, đệm/bo nền cùng thước (J-06);
+    trường không đo được → None + `ai_quyet` (J-04)."""
+    KW, KH = khung_ban_ghi(W, H)
     d0 = c["dong"][0]
     t0 = c["t0"]
     t1 = c["t1"]
@@ -552,28 +661,50 @@ def _lop_cum(c, W, H, mat_tb):
     nhoe_max = 0.0
     for d in c["dong"]:
         t = d["tinh"]
-        hp = [d["hop"][0] * 1080, d["hop"][1] * 1080 * H / W, d["hop"][2] * 1080, d["hop"][3] * 1080 * H / W]
+        hp = [d["hop"][0] * KW, d["hop"][1] * KH, d["hop"][2] * KW, d["hop"][3] * KH]
         cao_px = max(10.0, hp[3] - hp[1])
         vao, nhoe = _engine_vao(d["vao"], hp, cao_px)
         ra = _engine_ra(d.get("ra"), hp, cao_px)
         font, dam = _font_engine(d)
-        co = int(t.get("co_uoc_1920") or cao_px * 1.1)
+        # J-06: co_uoc_1920 (dong_hoc) = cỡ ước theo CAO 1920 → đổi sang px khung bản ghi (cao KH); không có → từ cao mực đo (cùng hệ số HOA/thường)
+        if t.get("co_uoc_1920"):
+            co_ti_le = float(t["co_uoc_1920"]) / 1920.0
+        else:
+            co_ti_le = (cao_px / KH) / (0.8 if t.get("hoa") == "hoa" else 0.95)
+        co = int(round(co_ti_le * KH))
         e = {"text": d["chu"], "font": font, "co": co, "dam": dam, "mau": t.get("mau_chu"),      # màu/đậm = SỐ ĐO; None = máy không đo được
              "hoa": t.get("hoa") == "hoa", "tre": round(max(0.0, d["t0"] - t0), 2),
              "font_goi_y": _font_goi_y(d)}
+        ai_q = ["font"] + (["dam"] if dam is None else []) + (["mau"] if not t.get("mau_chu") else [])
         if d.get("goc") and abs(d["goc"]) >= 2:
             e["xoay"] = d["goc"]
         # dịch dòng so với neo cụm (px@1080): tâm dòng − tâm cụm (ngang theo căn lề)
         dcx = {"l": d["hop"][0] - hop[0], "r": d["hop"][2] - hop[2], "c": (d["hop"][0] + d["hop"][2]) / 2 - (hop[0] + hop[2]) / 2}[ax]
-        if abs(dcx) * 1080 >= 12:
-            e["dx"] = int(round(dcx * 1080))
+        if abs(dcx) * KW >= 12:
+            e["dx"] = int(round(dcx * KW))
         nen = t.get("nen") or {}
         if isinstance(nen, dict) and nen.get("mau"):
-            e["nen"] = {"mau": nen["mau"], "dem": [int(0.5 * cao_px), int(0.3 * cao_px)], "bo": int(nen.get("bo_px_1080") or 12)}
+            # J-04: đệm = khoảng hộp nền ĐO được (nen.hop) ra ngoài hộp mực (tinh.hop); bo = bo_px_1080 đo được. Không đo được → None + ai_quyet
+            # (trước: đệm 0,5/0,3 × cao dòng, bo 12 do máy tự đặt)
+            en = {"mau": nen["mau"], "dem": None, "bo": None}
+            hn, hm = nen.get("hop"), t.get("hop")
+            if isinstance(hn, list) and isinstance(hm, list) and len(hn) == 4 and len(hm) == 4:
+                dx_ = ((hm[0] - hn[0]) + (hn[2] - hm[2])) / 2 * KW; dy_ = ((hm[1] - hn[1]) + (hn[3] - hm[3])) / 2 * KH
+                if dx_ >= 0 and dy_ >= 0:
+                    en["dem"] = [int(round(dx_)), int(round(dy_))]
+            if isinstance(nen.get("bo_px_1080"), (int, float)):
+                en["bo"] = int(round(float(nen["bo_px_1080"]) * KW / 1080))      # bo_px_1080 của dong_hoc quy theo RỘNG khung
+            thieu = [k for k in ("dem", "bo") if en[k] is None]
+            e["nen"] = {k: v for k, v in en.items() if v is not None}
+            if thieu:
+                e["nen"]["ai_quyet"] = thieu
         an = {}
         if vao:
             if vao.get("_tach"):
-                an["tach"] = vao.pop("_tach"); an["so_le"] = vao.pop("_so_le")
+                an["tach"] = vao.pop("_tach")
+                sl = vao.pop("_so_le", None)
+                if sl is not None:
+                    an["so_le"] = sl
             vao.pop("_do_may", None)
             an["vao"] = vao
         if ra:
@@ -582,11 +713,14 @@ def _lop_cum(c, W, H, mat_tb):
             an["nhoe_dong"] = nhoe; nhoe_max = max(nhoe_max, nhoe)
         if an:
             e["anim"] = an
+        if ai_q:
+            e["ai_quyet"] = ai_q
         if (t.get("so_voi_nguoi") or {}).get("lop") == "sau":
             sau_nguoi = True
         if d.get("nguon_nghi_ngo"):
             e["nguon_nghi_ngo"] = d["nguon_nghi_ngo"]
         e["_do"] = {"vai_cum": d["vai_cum"], "cao_muc_px": round(cao_px, 1), "cao_muc_px_1920": t.get("cao_muc_px_1920"),
+                    "cao_muc_ti_le": t.get("cao_muc_ti_le"), "co_ti_le_cao": round(co_ti_le, 4), "khung": [KW, KH],
                     "net_px": t.get("net_px"), "net_ti_le": t.get("net_ti_le"), "dam_uoc": t.get("dam_uoc"),
                     "mau_chu": t.get("mau_chu"), "mau_chu_2": t.get("mau_chu_2"),
                     "vien_chu": t.get("vien_chu"), "bong_chu": t.get("bong_chu"),
@@ -630,6 +764,7 @@ def tao(video, thu_muc, loi=None, log=print, dh=None, fps_day=None, canh_day=Non
     log = lambda m: _log0(m) if _log0 is not print else print(m, flush=True)
     DH = _dh()
     os.makedirs(thu_muc, exist_ok=True)
+    DH.dat_lai_dem_ocr()
     fps_day = float(fps_day or FPS_DAY); canh_day = int(canh_day or CANH_DAY)
     fps_lon = max(fps_day, float(FPS_LON_DAN))
     info = C.ffprobe(video) or {}
@@ -684,7 +819,42 @@ def tao(video, thu_muc, loi=None, log=print, dh=None, fps_day=None, canh_day=Non
             ke[fps_v].append({"id": (i, "vao"), "a": a, "b": b, "hop": v["hop"]})
             if ra:
                 ke[fps_v].append({"id": (i, "ra"), "a": ra[0], "b": ra[1], "hop": v["hop"]})
+        st["khoa"] = f"{v.get('vai')}|{v['t_dau']:.3f}|{v['t_ra']:.3f}|{'/'.join(f'{x:.4f}' for x in v['hop'])}"
+        st["co_ra"] = bool(ra)
         trang.append(st)
+    # ---- T4-06: điểm khôi phục từng vệt (tắt Studio / mất điện giữa pha đo dày → lần sau chỉ đo vệt còn thiếu)
+    khoa_dot = C.bam({"v": C.bam(video), "pb": PHIEN_BAN, "dh_pb": DH.PHIEN_BAN, "fps": fps_day, "fps_lon": fps_lon, "canh": canh_day,
+                      "alpha": C.bam(nguon_alpha) if nguon_alpha else None, "vet": C.bam([s_["khoa"] for s_ in trang]),
+                      "dh": sorted(f"{k_[0]}|{k_[1]}" for k_ in da)})
+    nk = DH.NhatKyDo(os.path.join(thu_muc, "ban-ghi-vet.jsonl"), khoa_dot, log)
+    so_phuc = 0
+    for st in trang:
+        r0 = nk.lay(st["khoa"]) if st["dh"] is None else None
+        if not isinstance(r0, dict):
+            continue
+        st["r"] = r0; st["xong"] = True; so_phuc += 1
+        if r0.get("_dai_dien"):
+            r0["_i"] = st["i"]; r0["_id"] = f"d{st['i'] + 1:02d}"
+            nhom_dd.setdefault(st["ck"], r0)
+    if so_phuc:
+        for fv in ke:
+            ke[fv] = [k_ for k_ in ke[fv] if not trang[k_["id"][0]].get("xong")]
+        log(f"  bản ghi: dùng lại {so_phuc} vệt đã đo ở lần trước (điểm khôi phục) — còn {sum(len(x) for x in ke.values())} cửa sổ")
+    dem_xong = {"n": so_phuc}
+
+    def _ghi_xong(st):
+        r = st["r"]
+        if not isinstance(r, dict) or st.get("xong") or r.get("_loi_tam"):
+            return
+        if st.get("ocr_loi"):                            # T4-02/T4-06 (vòng 2): có khung OCR lỗi → không lưu, lần sau đo lại vệt này
+            log(f"    vệt {st['i'] + 1}: có lượt OCR lỗi lúc đo — KHÔNG lưu vào điểm khôi phục, lần chạy sau đo lại")
+            return
+        st["xong"] = True
+        nk.ghi(st["khoa"], r)
+        with khoa:
+            dem_xong["n"] += 1
+            if dem_xong["n"] % 10 == 0 or dem_xong["n"] == len(trang):
+                log(f"  bản ghi: {dem_xong['n']}/{len(trang)} vệt đo xong")
     log(f"  bản ghi: {len(chu)} vệt chữ phủ + {len(phu)} vệt phụ đề → {n_dh} dùng lại dong_hoc, "
         f"{sum(1 for s in trang if s['dh'] is None and s['fps'] == fps_day)} đo ở {fps_day:g}/s, "
         f"{sum(1 for s in trang if s['dh'] is None and s['fps'] == fps_lon)} lớn dần ở {fps_lon:g}/s · {len(set(s['ck'] for s in trang))} chữ ký")
@@ -703,22 +873,49 @@ def tao(video, thu_muc, loi=None, log=print, dh=None, fps_day=None, canh_day=Non
 
     def _xu_ly(fps_v):
         def lam(wid, ts_, crops, nho_, roi, WH):
+            i, pha = wid
+            n0 = DH.loi_ocr_luong()
+            lam_1(wid, ts_, crops, nho_, roi, WH, n0)         # OcrKhongChay đi lên → không ghi điểm khôi phục
+            st = trang[i]
+            if DH.loi_ocr_luong() > n0:                       # T4-02 (vòng 2): khung OCR lỗi trong cửa sổ này (VÀO hoặc RA)
+                st["ocr_loi"] = True
+                _ghi_ocr_loi(st)
+            if pha == "ra" or not st.get("co_ra") or (st["r"] or {}).get("bo_qua") or (st["r"] or {}).get("gan_tu"):
+                _ghi_xong(st)
+
+        def _ghi_ocr_loi(st):
+            r = st.get("r")
+            if isinstance(r, dict) and str(r.get("bo_qua") or "").startswith("không đọc được chữ"):
+                r["bo_qua"] = (f"OCR lỗi lúc đo ({DH.dem_ocr().get('loi_cuoi') or '?'}) — KHÔNG phải mẫu không có chữ; học lại sau khi "
+                               "sửa gói OCR trong Bác sĩ Studio")
+
+        def lam_1(wid, ts_, crops, nho_, roi, WH, n0=0):
             Wd, Hd = WH
             i, pha = wid
             st = trang[i]; v = st["v"]
-            try:
-                if pha == "ra":
+            if pha == "ra":
+                try:
                     if st["r"] and not st["r"].get("bo_qua") and st["ctx"]:
                         st["r"]["ra"] = _do_vet_ra(DH, v, st["ctx"], ts_, crops, roi, fps_v)
                         if st["r"].get("_dai_dien"):
                             with khoa:
-                                nhom_dd[st["ck"]]["ra"] = st["r"]["ra"]
-                    return
+                                if nhom_dd.get(st["ck"]) is st["r"]:
+                                    nhom_dd[st["ck"]]["ra"] = st["r"]["ra"]
+                except DH.OcrKhongChay:
+                    raise
+                except Exception as ex:                    # lỗi pha RA: GIỮ số đo VÀO (trước: thay cả vệt bằng "bỏ: lỗi đo")
+                    if isinstance(st["r"], dict):
+                        st["r"]["ra"] = None
+                    log(f"    vệt {i + 1}/{len(chu)} {v['t_dau']:.1f}s: RA không đo được ({type(ex).__name__}: {str(ex)[:80]})")
+                return
+            try:
                 with khoa:
                     dd = nhom_dd.get(st["ck"])
                 if dd is not None and not dd.get("_dang"):
                     r = _gan_tu_dai_dien(DH, dd, v, ts_, crops, nho_, roi, Wd, Hd, trang[dd["_i"]]["v"])
                     st["r"] = r
+                    if trang[dd["_i"]].get("ocr_loi"):     # số đo gán từ đại diện có khung OCR lỗi → vệt này cũng không lưu điểm khôi phục
+                        st["ocr_loi"] = True
                     if not r.get("bo_qua"):
                         with khoa:
                             dem["gan"] += 1
@@ -732,6 +929,8 @@ def tao(video, thu_muc, loi=None, log=print, dh=None, fps_day=None, canh_day=Non
                     log(f"    vệt {i + 1}/{len(chu)} {v['t_dau']:.1f}s bỏ: {r['bo_qua']}")
                     return
                 r["_dai_dien"] = True; r["_id"] = f"d{i + 1:02d}"; r["_i"] = i
+                if DH.loi_ocr_luong() > n0:                # đánh dấu TRƯỚC khi đưa vào nhóm chữ ký (luồng khác gán từ đại diện này ngay)
+                    st["ocr_loi"] = True
                 o_du = ctx["o_du"]
                 r["_hop_ocr"] = [round((roi[0] + min(o["hop"][0] for o in o_du)) / Wd, 4), round((roi[1] + min(o["hop"][1] for o in o_du)) / Hd, 4),
                                  round((roi[0] + max(o["hop"][2] for o in o_du)) / Wd, 4), round((roi[1] + max(o["hop"][3] for o in o_du)) / Hd, 4)]
@@ -740,8 +939,10 @@ def tao(video, thu_muc, loi=None, log=print, dh=None, fps_day=None, canh_day=Non
                     if st["ck"] not in nhom_dd:
                         nhom_dd[st["ck"]] = r
                 _in_dong(st, r)
+            except DH.OcrKhongChay:
+                raise                                      # T4-02: OCR hỏng dừng cả bản ghi (không thành "bỏ: không đọc được chữ")
             except Exception as ex:
-                st["r"] = {"bo_qua": f"lỗi đo: {str(ex)[:80]}"}
+                st["r"] = {"bo_qua": f"lỗi đo: {str(ex)[:80]}", "_loi_tam": True}
                 log(f"    vệt {i + 1}/{len(chu)} {v['t_dau']:.1f}s bỏ: {st['r']['bo_qua']}")
         return lam
 
@@ -750,6 +951,7 @@ def tao(video, thu_muc, loi=None, log=print, dh=None, fps_day=None, canh_day=Non
         if not ds:
             continue
         DH.xu_ly_song_song(DH.cua_so_hang_loat(video, info, ds, fps_v, canh_day, log=log), _xu_ly(fps_v), log=log)
+    d_ocr = DH.kiem_ocr("bản ghi", log=log)             # T4-02: quá nhiều lượt OCR lỗi → không ghi bản ghi; dưới ngưỡng → log (vòng 3)
     so_dai_dien, so_gan = dem["dai_dien"], dem["gan"]
     # R5: vệt gán theo chữ ký chép `ra` của đại diện LÚC gán; đại diện đo RA sau (cửa sổ RA kết thúc muộn hơn) → vệt gán mất RA.
     # Sau khi mọi cửa sổ xong, điền lại từ đại diện.
@@ -804,7 +1006,7 @@ def tao(video, thu_muc, loi=None, log=print, dh=None, fps_day=None, canh_day=Non
     cum = _gom_cum(dong)
     t1 = time.time()
     nen = _quet_nen(video, info, log)
-    onset = _onset_am(video, log)
+    onset = _onset_am(video, log, thu_muc=thu_muc, dur=dur, co_am=info.get("co_am"))
     g["nen_am"] = round(time.time() - t1, 1)
     lops = []
     for c in cum:
@@ -828,13 +1030,16 @@ def tao(video, thu_muc, loi=None, log=print, dh=None, fps_day=None, canh_day=Non
         g["cache"] = DH.thong_ke_cache()
     except Exception:
         pass
-    bg = {"phien_ban": PHIEN_BAN, "nguon": video, "khung": [W, H], "dur": round(dur, 2), "fps": info.get("fps"), "mat_tb": mat_tb,
+    bg = {"phien_ban": PHIEN_BAN, "nguon": video, "khung": [W, H], "khung_ban_ghi": list(khung_ban_ghi(W, H)), "dur": round(dur, 2), "fps": info.get("fps"), "mat_tb": mat_tb,
           "cau_hinh": {"fps_day": fps_day, "fps_lon_dan": fps_lon, "canh_day": canh_day, "max_vet": toi_da},
           "cum": lops, "so_dong": len(dong), "cat": cat, "punch": zoom, "flash": nen["flash"], "am_mau": nen["am_mau"],
           "onset_am": onset, "phu_de": pd, "giay": g["tong"], "giay_buoc": g,
           "do": {"dai_dien": so_dai_dien, "gan": so_gan, "dong_hoc": n_dh}}
+    if d_ocr.get("loi"):
+        bg["ocr_loi"] = {"loi": d_ocr["loi"], "goi": d_ocr["goi"]}      # T4-02 vòng 3: vệt có khung OCR lỗi đã bị bỏ — ghi lại để AI/ngữ pháp biết
     bg = loc(bg, log)
     kq = ghi_ra(bg, thu_muc, log)
+    nk.xoa()                                            # T4-06: đã ghi bản ghi → điểm khôi phục hết việc
     p, pl, pm = kq["json"], kq["lop"], kq["md"]; lops = bg["cum"]
     log(f"  bản ghi: {len(lops)} cụm / {len(dong)} dòng ({bg.get('so_dong_nghi_ngo', 0)} dòng nghi ngờ), {len(nen['flash'])} flash, {len(onset)} onset tiếng, {bg['giay']}s → {p}")
     return {"json": p, "lop": pl, "md": pm, "ban_ghi": bg}
@@ -869,21 +1074,32 @@ def loc(bg, log=print):
 
 
 def _dong_engine(d, dien=None, may_sua=None, lid=None):
-    """dòng bản ghi → dòng engine: bỏ số đo, dịch viền/bóng từ SỐ ĐO (có/không + màu đo) sang khoá engine cho bản chép dựng lại.
-    màu/đậm máy không đo được → điền trung vị của bản ghi (`dien`) và ghi may_sua (không lặng lẽ)"""
+    """dòng bản ghi → dòng engine: bỏ số đo, dịch viền/bóng từ SỐ ĐO (có/không + màu đo) sang khoá engine.
+    màu/đậm máy không đo được → điền TRUNG VỊ ĐO của chính bản ghi (`dien`) và ghi may_sua; bản ghi không có số đo nào → để trống + ai_quyet.
+    1.2.23 (J-04): bỏ mọi giá trị gu của máy (trước: màu #FFFFFF / đậm 500 khi thiếu, viền w = 0,06·cao màu #111111, bóng y 0,05·cao
+    mờ 0,15·cao #00000099) — viền: chỉ màu đo được (bề dày: ai_quyet); bóng: chỉ "có bóng" (độ lệch/mờ/màu: ai_quyet)."""
     do = d.get("_do") or {}
     e = {k: v for k, v in d.items() if k not in ("_do", "font_goi_y", "nguon_nghi_ngo")}
     dien = dien or {}
+    aq = list(e.get("ai_quyet") or [])
     for k in ("mau", "dam"):
-        if e.get(k) is None:
-            e[k] = dien.get(k) if dien.get(k) is not None else ("#FFFFFF" if k == "mau" else 500)
+        if e.get(k) is None and dien.get(k) is not None:
+            e[k] = dien[k]
+            aq = [x for x in aq if x != k]
             if may_sua is not None:
                 may_sua.append({"lop": lid, "dong": d.get("text", "")[:20], "sua": "dien_" + k, "den": e[k], "mo_ta": f"máy không đo được {k} → trung vị bản ghi"})
-    cao = float(do.get("cao_muc_px") or d.get("co") or 40)
     if do.get("vien_chu"):
-        e["vien"] = [{"w": max(2, int(round(cao * 0.06))), "mau": do.get("mau_chu_2") or "#111111"}]
+        if do.get("mau_chu_2"):
+            e["vien"] = [{"mau": do["mau_chu_2"]}]
+            aq.append("vien.w")
+        else:
+            aq.append("vien")
+        e["co_vien"] = True
     if do.get("bong_chu"):
-        e["bong"] = [{"x": 0, "y": max(2, int(round(cao * 0.05))), "mo": max(4, int(round(cao * 0.15))), "mau": "#00000099"}]
+        e["co_bong"] = True
+        aq.append("bong")
+    if aq:
+        e["ai_quyet"] = sorted(set(aq))
     return e
 
 
@@ -910,9 +1126,19 @@ def ghi_ra(bg, thu_muc, log=print):
         lop_engine.append(l2)
     W, H = bg.get("khung") or [1080, 1920]
     pl = os.path.join(thu_muc, "ban-ghi-lop.json")
-    C.ghi_json(pl, {"khung": [1080, 1920] if H >= W else [1920, 1080], "lop": lop_engine, "cat": [{"src": 0, "a": 0, "b": round(float(bg.get("dur") or 0), 2)}],
-                    "camera": [{"t": z, "z": 1.08, "dai": 0.15, "ease": "out"} for z in (bg.get("punch") or [])[:20]],
-                    "chuyen_canh": [{"t": f["t"], "kieu": "flash", "dai": 0.2} for f in (bg.get("flash") or [])[:20]], "phu_de": {"che_do": "tat"},
+    # 1.2.22: punch của mẫu giữ tới cú cắt kế (hoặc punch kế) rồi TRẢ về 1.0 — trước đây không có keyframe trả nên từ cú thứ hai z đứng yên
+    moc_cat = sorted(float(c.get("t") if isinstance(c, dict) else c) for c in (bg.get("cat") or []))
+    punch = sorted(float(p.get("t") if isinstance(p, dict) else p) for p in (bg.get("punch") or []))[:20]
+    cam = []
+    for i, p in enumerate(punch):
+        sau = [m for m in moc_cat if m > p + 0.2] + ([punch[i + 1]] if i + 1 < len(punch) else [])
+        cam.append({"t": p, "ai_quyet": ["z", "dai", "ease"]})          # J-04: chỉ MỐC punch đo được; độ phóng/nhịp không đo (trước: 1.08 / 0.15 / out)
+        if sau:
+            cam.append({"t": round(min(sau), 3), "z": 1.0, "dai": 0, "ease": "linear"})
+    C.ghi_json(pl, {"khung": list(khung_ban_ghi(W, H)), "lop": lop_engine, "cat": [{"src": 0, "a": 0, "b": round(float(bg.get("dur") or 0), 2)}],
+                    "camera": cam,
+                    "chuyen_canh": [{"t": f["t"], "kieu": "flash", "manh": f.get("manh"), "ai_quyet": ["dai"]} for f in (bg.get("flash") or [])[:20]],
+                    "phu_de": {"che_do": "tat"},
                     "may_sua": may_sua, "dien_tu_trung_vi": dien})
     pm = os.path.join(thu_muc, "ban-ghi.md")
     with open(pm, "w", encoding="utf-8") as f:
@@ -930,7 +1156,9 @@ def loc_lai(thu_muc, log=print):
 
 def doc_duoc(bg):
     """bản ghi → dòng đọc được (AI/người)"""
+    kb = bg.get("khung_ban_ghi") or list(khung_ban_ghi(*(bg.get("khung") or [1080, 1920])))
     L = [f"# Bản ghi thi công — {os.path.basename(str(bg.get('nguon')))} · {bg.get('dur')}s · {len(bg.get('cum') or [])} cụm / {bg.get('so_dong')} dòng chữ"
+         + f" · px theo khung {kb[0]}×{kb[1]} (đúng tỉ lệ mẫu — khung khác thì quy theo co_ti_le_cao)"
          + (f" · {bg.get('so_dong_nghi_ngo')} dòng nghi ngờ {bg.get('nghi_ngo_theo_nguon')} (web = màn hình/trang web quay lại, canh = chữ trong cảnh trôi cùng nền, ao = chữ in trên người; máy KHÔNG bỏ — bạn quyết)" if bg.get("so_dong_nghi_ngo") else "")]
     for c in bg.get("cum") or []:
         vt = c.get("vi_tri") or {}

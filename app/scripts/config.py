@@ -3,7 +3,7 @@
 # Phần mềm có bản quyền. CẤM sao chép, sửa đổi, dịch ngược, phân phối lại dưới mọi hình thức.
 # Mọi hành vi dùng/chia sẻ trái phép đều bị truy vết theo mã bản quyền gắn trong bản giao.
 """Đọc cau-hinh.json. Thiếu khoá nào thì lấy mặc định, không nổ."""
-import json, os, functools
+import json, os, functools, sys
 import nen_tang as NT
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -26,21 +26,15 @@ FILE = os.environ.get("CAU_HINH") or (_file_hs if _file_hs and os.path.exists(_f
                                       else os.path.join(SKILL, "cau-hinh.json"))
 FILE = os.path.expanduser(FILE)   # biến môi trường CAU_HINH cho phép mỗi kênh một hồ sơ riêng
 
+# 1.2.23 (C-25, quyết định của anh 14/11 — Studio trắng): MAC_DINH chỉ còn phần KHÔNG thẩm mỹ (ngôn ngữ mặc định, chỗ kho, logo
+# trống, máy quay/không LUT = giữ màu gốc, nơi giao). Đã gỡ gu của người bán: font (BeVietnamPro/Anton/BarlowCondensed), màu
+# (#FFD200…), nhịp cắt/tốc độ 1,1×, mức âm (nhạc −34…), kiểu bìa "hai-dong". Font/màu/nhịp/mức âm/bìa đến từ quyết định kênh
+# (cau-hinh.json của hồ sơ) hoặc do AI chọn theo video; thiếu thì lay(...) trả None / mac_dinh của nơi gọi — KHÔNG thêm mặc định mới.
 MAC_DINH = {
-    "kenh": {"ten": "", "seri": "", "ngon_ngu": "vi"},
+    "kenh": {"ten": "", "seri": "", "ngon_ngu": "vi"},           # mặc định tiếng Việt; ngôn ngữ khác khi người dùng yêu cầu
     "kho": {"duong_dan": NT.kho_mac_dinh()},
-    "chu": {"phu_de": "BeVietnamPro-Black.ttf", "title_to": "Anton-Regular.ttf",      # font OFL — có trong kho sạch
-            "bia": "BarlowCondensed-Black.ttf"},
-    "mau": {"nhan": "#FFD200", "chu_chinh": "#FFFFFF",
-            "nen_card": "#0E0E12", "vien": "#000000"},
     "logo": {"duong_dan": ""},
-    "quay": {"may": "", "profile_mau": "thuong"},
-    "dung": {"toc_do": 1.1, "giu_nghi": 0.20, "giu_nghi_dai": 0.28,
-             "nguong_lang": 0.33, "khung_hinh": 30, "kich_thuoc": [1080, 1920]},
-    "am_thanh": {"giong": -16, "nhac": -34, "nhan": -27, "chuyen_canh": -30,
-                 "giao_dien": -29, "dich_cuoi": -15.5, "dinh_that": -2.0},
-    "bia": {"kieu": "hai-dong", "cat_tiktok": [240, 1680], "le_duoi": 100,
-            "mo_tu_y": 880},
+    "quay": {"may": "", "profile_mau": "thuong"},                # "thuong" = không áp LUT (giữ màu gốc video)
     "ban_giao": {"thu_muc": "~/Downloads", "moi_video_mot_thu_muc": True},
 }
 
@@ -48,13 +42,37 @@ MAC_DINH = {
 MAY = os.path.join(SKILL, "cau-hinh.json")   # lớp MÁY: kho ở đâu, sức máy — chung mọi hồ sơ trên máy này
 
 
+LOI_DOC = []   # 1.2.23 (C-23): [(tệp, lý do)] các lớp cấu hình hỏng đã BỎ QUA trong lần tai() này — nơi gọi / bác sĩ đọc để báo
+
+
+def _bo_lop(file, ly_do):
+    """lớp cấu hình hỏng: ghi nhận + báo ra stderr (một dòng tiếng Việt), rồi dùng các lớp còn lại"""
+    LOI_DOC.append((file, ly_do))
+    try:
+        print(f"[cấu hình] BỎ QUA {file}: {ly_do} — đang dùng các lớp cấu hình còn lại; sửa lại JSON hoặc xoá tệp này "
+              "(bác sĩ máy / bộ cài tạo lại phần của máy)", file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
 def _tron(cfg, file):
+    """trộn một lớp cau-hinh.json vào cfg. 1.2.23 (C-23): tệp hỏng (ghi dở, AI/người sửa sai JSON, sai mã hoá, không phải đối
+    tượng) KHÔNG còn ném SystemExit — trước đây SystemExit lọt qua mọi `except Exception` của nơi gọi (xuất CapCut, gia hạn bản
+    quyền) và thoát cả tiến trình. Nay bỏ qua lớp đó, báo rõ, nơi gọi nhận mặc định của các lớp còn lại."""
     if not os.path.exists(file):
         return
     try:
-        nguoi_dung = json.load(open(file, encoding="utf-8"))
-    except json.JSONDecodeError as e:
-        raise SystemExit(f"{file} hỏng ở dòng {e.lineno}: {e.msg}")
+        with open(file, encoding="utf-8-sig") as f:      # utf-8-sig: tệp do PowerShell/Notepad ghi kèm BOM vẫn đọc được
+            nguoi_dung = json.load(f)
+    except ValueError as e:                              # JSONDecodeError, UnicodeDecodeError
+        _bo_lop(file, f"hỏng ở dòng {e.lineno}: {e.msg}" if isinstance(e, json.JSONDecodeError) else f"không đọc được ({e})")
+        return
+    except OSError as e:
+        _bo_lop(file, f"không mở được ({type(e).__name__}: {e})")
+        return
+    if not isinstance(nguoi_dung, dict):
+        _bo_lop(file, f"nội dung phải là một đối tượng JSON {{…}}, đang là {type(nguoi_dung).__name__}")
+        return
     for k, v in nguoi_dung.items():
         if k.startswith("_"):
             continue
@@ -68,6 +86,7 @@ def _tron(cfg, file):
 def tai():
     """3 lớp, lớp sau đè lớp trước: mặc định → cau-hinh.json của máy → cau-hinh.json của hồ sơ đang dùng"""
     cfg = {k: dict(v) if isinstance(v, dict) else v for k, v in MAC_DINH.items()}
+    del LOI_DOC[:]
     _tron(cfg, MAY)
     if os.path.abspath(FILE) != os.path.abspath(MAY):
         _tron(cfg, FILE)
@@ -75,7 +94,7 @@ def tai():
 
 
 def lay(*duong, mac_dinh=None):
-    """lay('am_thanh','giong') -> -16"""
+    """lay('kho','duong_dan') -> đường kho; khoá không có ở lớp nào → mac_dinh (mặc định None)"""
     o = tai()
     for d in duong:
         if not isinstance(o, dict) or d not in o:
@@ -91,8 +110,10 @@ def dung_lut():
 if __name__ == "__main__":
     c = tai()
     print(f"Hồ sơ  : {ho_so_hien_tai() or '(không)'}  ->  {FILE}")
-    print(f"Kênh   : {c['kenh']['ten'] or '(chưa đặt)'}")
-    print(f"Kho    : {c['kho']['duong_dan']}")
-    print(f"Phụ đề : {c['chu']['phu_de']}")
-    print(f"Màu    : {c['mau']['nhan']}")
+    print(f"Kênh   : {lay('kenh', 'ten') or '(chưa đặt)'}")
+    print(f"Kho    : {lay('kho', 'duong_dan')}")
+    print(f"Phụ đề : {lay('chu', 'phu_de') or '(kênh / AI chọn theo video)'}")
+    print(f"Màu    : {lay('mau', 'nhan') or '(kênh / AI chọn theo video)'}")
+    for f, ly_do in LOI_DOC:
+        print(f"HỎNG   : {f} — {ly_do} (đã bỏ qua lớp này)")
     print(f"LUT    : {'có' if dung_lut() else 'không (quay profile thường)'}")

@@ -271,7 +271,7 @@ function Ensure-StudioVenv([string]$Uv, $Python) {
     $StampName = if ($StudioMode -eq 'system') { 'requirements-system.sha256' } else { 'requirements.sha256' }
     $StampPath = Join-Path $StudioRuntime $StampName
     $Stamp = if (Test-Path -LiteralPath $StampPath -PathType Leaf) { [IO.File]::ReadAllText($StampPath).Trim() } else { '' }
-    $Probe = "import importlib;[importlib.import_module(n) for n in ['faster_whisper','av','mediapipe','numpy','PIL','scipy','fontTools','requests','cryptography','skia','onnxruntime']];import av;assert int(av.__version__.split('.')[0])<15"
+    $Probe = "import importlib;[importlib.import_module(n) for n in ['faster_whisper','av','numpy','PIL','scipy','fontTools','requests','cryptography','cv2','rapidocr_onnxruntime','skia','onnxruntime','huggingface_hub','tokenizers','yt_dlp']];import av;assert int(av.__version__.split('.')[0])<15"
     $ImportsReady = $false
     try {
         $ProbeResult = Invoke-StudioCaptured $StudioVenvPython @('-I', '-c', $Probe)

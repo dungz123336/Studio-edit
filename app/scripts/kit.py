@@ -45,6 +45,27 @@ BO_QUA = ("1.Kho nhạc và SFX", "1-1. SFX Trending Chọn Lọc", "2. Back Gro
           "3. 405 FONT Việt Hóa Edit Không Khó", "4. Lut màu", "5. Background động + Hiệu ứng chói lòa")
 
 
+# 1.4.2: khách TỰ tải kho từ Google Drive của người bán (không tải từ hosting). Người bán dán link vào đây (hoặc cau-hinh.json
+# "kho": {"link_bo_qua": "https://drive.google.com/..."}). Trống = app hiện «Link đang chờ người bán cập nhật».
+LINK_BO_QUA = ""
+CHO_LINK = "Link đang chờ người bán cập nhật"
+
+
+def link_bo_qua():
+    """→ link Drive của bộ quà tặng ('' nếu chưa có). Chỉ nhận https:// (không mở file:/javascript:)."""
+    l = LINK_BO_QUA
+    try:
+        import json
+        p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cau-hinh.json")
+        c = json.load(open(p, encoding="utf-8")) if os.path.isfile(p) else {}
+        k = c.get("kho") if isinstance(c, dict) else None
+        if isinstance(k, dict) and isinstance(k.get("link_bo_qua"), str) and k["link_bo_qua"].strip():
+            l = k["link_bo_qua"].strip()
+    except Exception:
+        pass
+    return l if isinstance(l, str) and l.startswith("https://") and len(l) < 600 else ""
+
+
 def _nfc(s):
     import unicodedata
     return unicodedata.normalize("NFC", s)
@@ -141,41 +162,118 @@ def font(vai_tro):
 
 
 def preset(loai):
-    """preset('kieu-chu') -> danh sách mẫu trong presets/kieu-chu.json"""
+    """preset('kieu-chu') -> danh sách mẫu trong presets/kieu-chu.json (THƯ VIỆN THAM KHẢO của bộ CapCut, không phải mặc định)"""
     import json
-    return json.load(open(find(f"{loai}.json"), encoding="utf-8"))
+    with open(find(f"{loai}.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+SO_FONT_TOI_THIEU = 1          # kho dùng được khi có ít nhất 1 font đọc được + đủ dấu tiếng Việt (số đo vật lý, không phải gu)
+
+
+def _font_viet(thu_muc, can=SO_FONT_TOI_THIEU):
+    """→ (số font đủ dấu tiếng Việt đếm được (dừng ở `can`), tổng số tệp font). Kiểm bằng cmap (dung_kho.kiem_dau); không nạp được
+    bộ kiểm → coi mọi tệp .ttf/.otf là font (không chặn oan)."""
+    try:
+        tep = sorted(f for f in os.listdir(thu_muc) if f.lower().endswith((".ttf", ".otf")) and not f.startswith("."))
+    except OSError:
+        return 0, 0
+    try:
+        from dung_kho import kiem_dau
+    except Exception:
+        return min(len(tep), can), len(tep)
+    du = 0
+    for f in tep:
+        try:
+            ok, _ = kiem_dau(os.path.join(thu_muc, f))
+        except Exception:
+            ok = False
+        if ok:
+            du += 1
+            if du >= can:
+                break
+    return du, len(tep)
 
 
 def kiem_tra():
-    """Soát kho trước khi dựng. Trả về danh sách thiếu."""
+    """Soát kho trước khi dựng. Trả về danh sách thiếu.
+    1.2.23 (C-25): không kiểm TÊN font của người bán (phu_de/title_to/bia trong cấu hình) — chỉ kiểm có thư mục fonts/ và có ≥ 1
+    font đọc được, đủ dấu tiếng Việt. (D-03): presets/ chỉ bắt buộc do-am-luong.json (số đo vật lý); kieu-chu / chuyen-canh /
+    canh-tram là thư viện tham khảo của bộ CapCut — có thì dùng, thiếu không phải lỗi kho."""
     thieu = []
     k = kho()
     if not os.path.isdir(k):
         return [f"không có thư mục kho: {k}"]
-    for vai in ("phu_de", "title_to", "bia"):
-        try:
-            font(vai)
-        except (FileNotFoundError, KeyError) as e:
-            thieu.append(f"font {vai}: {e}")
     for s in ("fonts", "sfx", "music", "grids", "overlays", "presets"):
         d = os.path.join(k, s)
-        if not os.path.isdir(d) or not os.listdir(d):
+        try:
+            rong = not os.path.isdir(d) or not os.listdir(d)
+        except OSError:
+            rong = True
+        if rong:
             thieu.append(f"thư mục rỗng hoặc thiếu: {s}/")
-    for f in ("kieu-chu.json", "chuyen-canh.json", "canh-tram.json",
-              "do-am-luong.json"):
-        if not os.path.exists(os.path.join(k, "presets", f)):
-            thieu.append(f"thiếu presets/{f}")
+    if os.path.isdir(os.path.join(k, "fonts")):
+        du, tong = _font_viet(os.path.join(k, "fonts"))
+        if du < SO_FONT_TOI_THIEU:
+            thieu.append(f"fonts/ không có font nào đủ dấu tiếng Việt ({tong} tệp font)")
+    if not os.path.exists(os.path.join(k, "presets", "do-am-luong.json")):
+        thieu.append("thiếu presets/do-am-luong.json")
     return thieu
 
 
+def _ghi_json_nguyen_tu(p, d):
+    """ghi tệp tạm cạnh đích + fsync rồi os.replace (Windows đang giữ đích → thử lại ~4 s). Lỗi → OSError, tệp cũ nguyên vẹn."""
+    import json, time
+    tam = f"{p}.{os.getpid()}.tam"
+    try:
+        with open(tam, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        for i in range(5):
+            try:
+                os.replace(tam, p)
+                break
+            except PermissionError:
+                if i == 4:
+                    raise
+                time.sleep(0.25 * 2 ** i)
+    finally:
+        if os.path.exists(tam):
+            try:
+                os.remove(tam)
+            except OSError:
+                pass
+
+
 def _ghi_bo_mua(duong):
+    """ghi kho.bo_mua vào cau-hinh.json của máy. 1.2.23 (C-17): đọc có bắt lỗi — tệp hỏng/không phải object thì báo và KHÔNG ghi
+    đè (cai_dat / «Tự sửa tất cả» dựng lại cấu hình, cất bản hỏng); ghi nguyên tử. → True nếu đã ghi."""
     import json
     if not duong or not os.path.isdir(duong) or not any(os.scandir(duong)):        # 1.2.21: không ghi bo_mua rỗng/không tồn tại
-        print(f"  ! không ghi kho.bo_mua: thư mục rỗng hoặc không tồn tại ({duong!r})"); return
+        print(f"  ! không ghi kho.bo_mua: thư mục rỗng hoặc không tồn tại ({duong!r})")
+        return False
     p = config.MAY
-    d = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
+    d = {}
+    if os.path.exists(p):
+        try:
+            with open(p, encoding="utf-8-sig") as f:
+                d = json.load(f)
+            if not isinstance(d, dict):
+                raise ValueError(f"nội dung là {type(d).__name__}, không phải object")
+            if not isinstance(d.get("kho"), dict):
+                d["kho"] = {}
+        except (OSError, ValueError) as e:
+            print(f"  ! cau-hinh.json đang hỏng hoặc không đọc được ({type(e).__name__}: {e}) — KHÔNG ghi đè. "
+                  "Mở Studio bấm «Tự sửa tất cả» (hoặc chạy scripts/cai_dat.py) để dựng lại cấu hình, rồi thử lại.")
+            return False
     d.setdefault("kho", {})["bo_mua"] = duong
-    json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    try:
+        _ghi_json_nguyen_tu(p, d)
+    except OSError as e:
+        print(f"  ! không ghi được cau-hinh.json ({type(e).__name__}: {e}) — ổ đầy hoặc tệp đang bị giữ; cấu hình cũ giữ nguyên.")
+        return False
+    return True
 
 
 if __name__ == "__main__":
@@ -185,9 +283,12 @@ if __name__ == "__main__":
         if b:
             print(f"Đã thấy bộ tài nguyên quà tặng: {b}")
             if "--ghi" in sys.argv:
-                _ghi_bo_mua(b); print("Đã ghi vào cau-hinh.json (kho.bo_mua). Chạy: ban_do_kho.py lap để cập nhật bản đồ kho.")
+                if not _ghi_bo_mua(b):
+                    sys.exit(1)
+                print("Đã ghi vào cau-hinh.json (kho.bo_mua). Chạy: ban_do_kho.py lap để cập nhật bản đồ kho.")
         else:
-            print("Chưa thấy bộ quà tặng. Tải từ link trong thư giao hàng, giải nén vào thư mục Tải xuống (Downloads) rồi chạy lại.")
+            print("Chưa thấy bộ quà tặng. Tải từ " + (link_bo_qua() or "link Google Drive (" + CHO_LINK + ")")
+                  + ", giải nén vào thư mục Tải xuống (Downloads) rồi chạy lại.")
         sys.exit(0)
     print("Kho:", kho())
     t = kiem_tra()

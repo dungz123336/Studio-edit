@@ -11,9 +11,11 @@ HỢP ĐỒNG MỘT MẪU (mỗi file trong thư mục này, mỗi hàm một m�
     from dung.mau import dang_ky
     @dang_ky(id="mau.so-do-tu-duy", nhom="canh", ten="Sơ đồ tư duy mọc nhánh",
              mo_ta="ý trung tâm + các nhánh hiện dần theo lời", hop_nghia=["liệt kê", "phân loại", "nhiều ý"],
-             tham_so={"tam": "chữ trung tâm", "nhanh": "list chữ nhánh", "nhip": "giây giữa 2 nhánh (0.35)"},
-             mac_dinh={"nhip": 0.35}, hop={"anchor": "mc", "x": 0.5, "y": 0.45, "w": 0.9, "h": 0.5},
-             dong=True, toan_khung=False, sfx_goi_y=["pop nhẹ"], vi_du={...tham_so mẫu để vẽ thử...})
+             tham_so={"tam": "chữ trung tâm", "nhanh": "list chữ nhánh", "nhip": "giây giữa 2 nhánh (số > 0)"},
+             mac_dinh={...chỉ giá trị vật lý / cấu trúc...}, hop={"anchor": "mc"},
+             dong=True, toan_khung=False, vi_du={...chỗ giữ trung tính để vẽ thử...}, xem_truoc={...số vẽ thử, không in cho AI...})
+    - hop của mẫu không toàn khung CHỈ khai điểm neo (H-09): vị trí x/y do AI ghi, w/h thiếu → vi_tri.hop_mac_dinh.mau của kênh.
+    - KHÔNG có khoá gợi ý loại tiếng (sfx_goi_y đã gỡ ở 1.2.23, H-07): tiếng đi kèm mẫu do AI/kênh quyết (am.vao/ra = id kho hoặc tính chất tiếng).
     def ve(t, dur, W, H, c, p):
         '''t: giây từ t0 · dur: t1−t0 · W,H: px HỘP của lớp · c: CongCu (màu/font/chữ/ảnh/kho/mặt) · p: tham số đã điền mặc định
         → numpy uint8 RGBA (H, W, 4) KHÔNG nhân trước alpha'''
@@ -89,12 +91,13 @@ def lay(mid):
 
 
 def danh_sach():
-    """[{id, nhom, ten, mo_ta, hop_nghia, tham_so, toan_khung, sfx_goi_y}] — cho từ điển công cụ / kho hiệu ứng"""
+    """[{id, nhom, ten, mo_ta, hop_nghia, tham_so, mac_dinh, toan_khung, dong, vi_du, hop}] — cho từ điển công cụ / kho hiệu ứng.
+    1.2.23 (H-07): không còn khoá sfx_goi_y (người đọc cũ dùng .get → None)."""
     nap_tat_ca()
     ra = []
     for mid, r in sorted(REGISTRY.items()):
         t = r["the"]
-        ra.append({k: t.get(k) for k in ("id", "nhom", "ten", "mo_ta", "hop_nghia", "tham_so", "mac_dinh", "toan_khung", "dong", "sfx_goi_y", "vi_du", "hop")})
+        ra.append({k: t.get(k) for k in ("id", "nhom", "ten", "mo_ta", "hop_nghia", "tham_so", "mac_dinh", "toan_khung", "dong", "vi_du", "hop")})
     return ra
 
 
@@ -121,9 +124,14 @@ class CongCu:
         return _lop.ThieuTruong(duong, goi_y, getattr(self.lop, "id", None))
 
     def ghi_may_sua(self, muc):
+        """một may_sua MỘT lần cho lớp (mẫu vẽ lại mỗi khung). H-14 (đợt 2): so trùng trên bản ĐÃ gắn `lop` — trước so `muc` chưa có khoá
+        lop với danh sách đã có lop → luôn khác → cùng một may_sua bị chép mỗi khung (video 10 s = 300 dòng giống hệt)."""
         if self.lop is not None and hasattr(self.lop, "may_sua"):
-            if muc not in self.lop.may_sua:
-                self.lop.may_sua.append(dict(muc, lop=getattr(self.lop, "id", None)))
+            m = dict(muc)
+            if m.get("lop") is None:
+                m["lop"] = getattr(self.lop, "id", None)
+            if m not in self.lop.may_sua:
+                self.lop.may_sua.append(m)
 
     # màu theo vai của phong cách video: nhan · nhan2 · sang · toi ; hoặc "#hex".
     # 1.2.21: vai không có trong phong cách video → quyet_dinh bang_mau.<vai> của kênh → thieu_truong (KHÔNG còn #FFFFFF/#BBBBBB/#111111 hàn trong máy)
@@ -151,6 +159,8 @@ class CongCu:
         from dung import chu as _chu, lop as _lop
         kd = dict(kieu_dang or {})
         kd.setdefault("font", "nhan")
+        if isinstance(kd.get("font_duong"), str) and os.path.isfile(kd["font_duong"]):        # 1.4.2 (L04-1)
+            kd["font"] = kd["font_duong"]
         kd["font"] = self.ctx.font_file(kd["font"]) if not os.path.isfile(str(kd["font"])) else kd["font"]
         for k in ("co", "dam", "dong", "can"):
             if kd.get(k) is None:
@@ -190,7 +200,8 @@ class CongCu:
     alpha = nguoi
 
     def nen(self, t):
-        """RGB khung đã dựng dưới lớp tại t giây TÍNH TỪ t0 của lớp (chỉ khi mẫu khai lam_nen=True và engine cung cấp) — None nếu không có"""
+        """RGB khung đã dựng dưới lớp tại t giây TÍNH TỪ t0 của lớp (chỉ khi mẫu khai lam_nen=True và engine cung cấp) — None nếu không có.
+        Mẫu khai thêm che_lop_duoi=True (vẽ khung đục từ nền): engine cấp khung ĐÃ GHÉP mọi lớp z thấp hơn (H-01 đợt 2), không phải base trần."""
         f = getattr(self.ctx, "lay_nen", None)
         return f(self.lop, t) if f else None
 

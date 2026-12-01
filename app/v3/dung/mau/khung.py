@@ -9,9 +9,9 @@ import numpy as np
 import skia
 
 from dung import chu as _chu
-from dung.mau import dang_ky
+from dung.mau.canh import dang_ky_an_toan, doc_so
 from dung.mau.chu_hieu_ung import (kep, pha, e_out, e_in_out, e_back, lo_xo, rgba, mau_sk, be_mat, ra_np, kieu_dang, bo_chu,
-                                   chuoi, but_net, nen_hop, nhoe_np, np_premul, unpremul_rgba, s_px, toi_di)
+                                   chuoi, but_net, nen_hop, nhoe_np, np_premul, unpremul_rgba, s_px, toi_di, _ts, _js)
 
 HOP_KHUNG = {"anchor": "tl", "x": 0, "y": 0, "w": 1, "h": 1}
 
@@ -56,8 +56,10 @@ def _mat_na_bo(w, h, r):
     return m
 
 
-@dang_ky(id="mau.man-hinh-long", nhom="khung", ten="Khung hình lồng trên nền lụa",
-         mo_ta="cả khung thu vào thành thẻ bo góc nổi bóng trên nền tối dạng lụa (tự tạo theo màu phong cách), chừa chỗ cho tiêu đề — tạo 'cảnh mới' khi chỉ có một góc máy",
+@dang_ky_an_toan(id="mau.man-hinh-long", nhom="khung", ten="Khung hình lồng trên nền lụa",
+         mo_ta="cả khung thu vào thành thẻ bo góc nổi bóng trên nền tối dạng lụa (tự tạo theo màu phong cách), chừa chỗ cho tiêu đề — tạo 'cảnh mới' khi chỉ có một góc máy. "
+               "Thẻ chiếu khung ĐÃ GHÉP (video gốc + mọi lớp z thấp hơn đang hiện: b-roll, ảnh, chữ, thẻ — thu nhỏ cùng vào thẻ); lớp z cao hơn "
+               "nằm trên mẫu, không thu theo",
          hop_nghia=["đổi cảnh", "quy trình", "liệt kê", "bằng chứng", "tiêu đề", "trình bày"],
          tham_so={"ti_le": "cỡ thẻ so với khung 0.5..0.9 (0.74)", "y": "tâm thẻ theo chiều dọc 0..1 (0.58)", "bo": "bo góc px@1080 (40)",
                   "vao": "giây thu vào (0.35)", "ra": "giây trả về cuối lớp (0.3; 0 = không)", "mau_nen": "màu tối của nền (toi)",
@@ -65,10 +67,11 @@ def _mat_na_bo(w, h, r):
                   "vien": "viền thẻ px@1080 (0)", "mau_vien": "sang", "bong": "0..1 bóng thẻ (0.6)", "anh_nen": "id kho / đường dẫn ảnh nền thay lụa (tuỳ)"},
          mac_dinh={"ti_le": 0.74, "y": 0.58, "bo": 40, "vao": 0.35, "ra": 0.3, "mau_nen": "toi", "mau_anh": "nhan", "do_anh": 0.18,
                    "troi": 0.12, "vien": 0, "mau_vien": "sang", "bong": 0.6},
-         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, dong=True,
-         sfx_goi_y=["whoosh thu nhỏ", "trượt mềm"],
-         vi_du={"vien": 4})
+         hop=HOP_KHUNG, toan_khung=True, lam_nen=True, che_lop_duoi=True, dong=True,
+         vi_du={})
 def man_hinh_long(t, dur, W, H, c, p):
+    # H-01b (đợt 2): thẻ khai che_lop_duoi → engine cấp c.nen(t) = khung ĐÃ GHÉP video gốc + lớp z thấp hơn (dung._ghep_duoi,
+    # lop.Ctx.lay_nen đọc lop.nen_ghep) — b-roll/ảnh đang hiện thu nhỏ cùng vào thẻ, không còn bị thay bằng người nói.
     vao, ra = float(p.get("vao", 0.35)), float(p.get("ra", 0.3))
     u = e_in_out(pha(t, 0, vao))
     if ra > 0 and t > dur - ra:
@@ -130,8 +133,9 @@ _ANH = _chu.CacheAnh("mau.khung._ANH")      # 1.2.21: trần RAM chung (cau_hinh
 
 def _anh_nen(c, id_, W, H):
     k = (str(id_), W, H)
-    if k in _ANH:
-        return _ANH[k]
+    v = _ANH.get(k, _ANH)             # H-18: một thao tác đọc (CacheAnh có thể bỏ khoá giữa "in" và "[]" ở luồng khác); None = đã thử, không có ảnh
+    if v is not _ANH:
+        return v
     a = None
     try:
         pth = c.tai_nguyen(id_) or (id_ if isinstance(id_, str) else None)
@@ -150,17 +154,17 @@ def _anh_nen(c, id_, W, H):
 
 
 # ---------------------------------------------------------------- đếm ngược ----
-@dang_ky(id="mau.dem-3-2-1", nhom="khung", ten="Đếm ngược 3-2-1",
+@dang_ky_an_toan(id="mau.dem-3-2-1", nhom="khung", ten="Đếm ngược 3-2-1",
          mo_ta="số đếm ngược to bật lò xo giữa vòng tròn, cung tiến độ quét hết mỗi nhịp; kết bằng một chữ chốt (tuỳ) — mở màn, thử thách, sắp tiết lộ",
          hop_nghia=["đếm ngược", "sắp bắt đầu", "thử thách", "chuẩn bị", "hồi hộp"],
-         tham_so={"tu": "số bắt đầu (3)", "nhip": "giây mỗi số (1.0)", "chu_cuoi": "chữ chốt sau số 1 (tuỳ, vd 'Bắt đầu!')",
-                  "mau_so": "màu số (sang)", "mau_vong": "màu cung tiến độ (nhan)", "nen": "màu nền tròn (toi; null = không)", "do_nen": "độ đục nền (0.6)",
-                  "day_vong": "dày vòng (× bán kính, 0.07)", "font": "font số (tieu_de)", "mau_chu_cuoi": "màu chữ chốt (nhan)"},
+         tham_so=_ts(tu="số bắt đầu (3)", nhip="giây mỗi số (1.0)", chu_cuoi="chữ chốt sau số cuối (tuỳ)",
+                     mau_so="màu số (sang)", mau_vong="màu cung tiến độ (nhan)", nen="màu nền tròn (toi; null = không)", do_nen="độ đục nền (0.6)",
+                     day_vong="dày vòng (× bán kính, 0.07)", font="font số và chữ chốt (tieu_de)", mau_chu_cuoi="màu chữ chốt (nhan)",
+                     co="cỡ SỐ px (bỏ trống = lớn nhất vừa vòng)", co_chu_cuoi="cỡ chữ chốt px (bỏ trống = lớn nhất vừa hộp)"),
          mac_dinh={"tu": 3, "nhip": 1.0, "mau_so": "sang", "mau_vong": "nhan", "nen": "toi", "do_nen": 0.6, "day_vong": 0.07, "font": "tieu_de",
                    "mau_chu_cuoi": "nhan"},
-         hop={"anchor": "mc", "x": 0.5, "y": 0.45, "w": 0.6, "h": 0.34}, dong=True,
-         sfx_goi_y=["tích tắc đếm ngược", "bíp đếm", "gong bắt đầu"],
-         vi_du={"tu": 3, "nhip": 0.75, "chu_cuoi": "Bắt đầu!"})
+         hop={"anchor": "mc"}, dong=True,          # 1.2.23 (H-09): x/y AI ghi, w/h thiếu → quyet_dinh vi_tri.hop_mac_dinh.mau
+         vi_du={"chu_cuoi": "Chữ chốt"})
 def dem_nguoc(t, dur, W, H, c, p):
     s, cv = be_mat(W, H)
     n0 = max(1, int(p.get("tu", 3)))
@@ -185,7 +189,7 @@ def dem_nguoc(t, dur, W, H, c, p):
         q.addArc(skia.Rect.MakeLTRB(cx - R + dv, cy - R + dv, cx + R - dv, cy + R - dv), -90, -360 * con)
         cv.drawPath(q, but_net(mau_sk(c, p.get("mau_vong"), "nhan"), dv))
         so = str(n0 - k)
-        kd = kieu_dang(c, {"mau_chu": p.get("mau_so", "sang"), "font": p.get("font", "tieu_de"), "bong": 0.5}, "tieu_de", "sang")
+        kd = kieu_dang(c, dict(p, mau_chu=p.get("mau_so", "sang")), "tieu_de", "sang")      # H-10: bong/hoa/font/co/dam… theo tham số → kênh chu.* (trước bóng 0.5 hàn)
         bc = bo_chu(c, so, kd, R * 1.45, R * 1.3, co_hop=1.2)
         u = pha(tl, 0, 0.45)
         sc = 0.4 + 0.6 * lo_xo(u, 5.5, 1.3)
@@ -194,7 +198,7 @@ def dem_nguoc(t, dur, W, H, c, p):
         ox, oy = bc.goc(W, H)
         bc.ve_khoi(cv, ox, oy, op=e_out(u * 3) * (1 - ra), sc=sc)
     elif chot:
-        kd = kieu_dang(c, {"mau_chu": p.get("mau_chu_cuoi", "nhan"), "font": p.get("font", "tieu_de"), "bong": 0.6, "hoa": True}, "tieu_de", "nhan")
+        kd = kieu_dang(c, dict(p, mau_chu=p.get("mau_chu_cuoi", "nhan"), co=p.get("co_chu_cuoi")), "tieu_de", "nhan")      # H-10: trước IN HOA + bóng 0.6 hàn
         bc = bo_chu(c, chot, kd, W * 0.95, H * 0.6)
         u = pha(tl if k == n0 else nh, 0, 0.5)
         ox, oy = bc.goc(W, H)
@@ -214,24 +218,27 @@ def _tc(t, fps):
     return "%02d:%02d:%02d:%02d" % (h, m, s_, fr)
 
 
-@dang_ky(id="mau.ong-kinh", nhom="khung", ten="Khung ống kính quay (REC)",
+@dang_ky_an_toan(id="mau.ong-kinh", nhom="khung", ten="Khung ống kính quay (REC)",
          mo_ta="phủ khung máy quay: 4 góc ngắm, chấm REC nhấp nháy, mã thời gian chạy, lưới 1/3 mờ — cảnh hậu trường, vlog, 'đang quay', bằng chứng thật",
          hop_nghia=["quay phim", "hậu trường", "vlog", "đang quay", "camera", "thật"],
-         tham_so={"mau": "màu nét (sang)", "mau_rec": "màu chấm REC (vai|#hex, mặc định nhan — màu nhấn của video)", "le": "lề góc ngắm (× cạnh ngắn, 0.06)", "dai_goc": "độ dài góc (× cạnh ngắn, 0.1)",
-                  "day": "dày nét px@1080 (5)", "luoi": "true = lưới 1/3", "tam": "true = dấu + ở tâm", "nhan": "chữ cạnh REC (REC)",
-                  "tc_bat_dau": "giây bắt đầu mã thời gian (0)", "nhap_nhay": "Hz chấm REC (1)", "do_dac": "0..1 độ đục (0.9)"},
+         tham_so=_ts(mau="màu nét + chữ (sang)", mau_rec="màu chấm REC (vai|#hex, mặc định nhan — màu nhấn của video)", le="lề góc ngắm (× cạnh ngắn, 0.06)",
+                     dai_goc="độ dài góc (× cạnh ngắn, 0.1)", day="dày nét px@1080 (5)", luoi="true = lưới 1/3", tam="true = dấu + ở tâm", nhan="chữ cạnh REC (REC)",
+                     tc_bat_dau="giây bắt đầu mã thời gian (0)", nhap_nhay="Hz chấm REC (1)", do_dac="0..1 độ đục (0.9)",
+                     co="cỡ chữ nhãn + mã thời gian px (bỏ trống = theo cỡ góc ngắm: 0.45 × dai_goc)", font="font nhãn + mã thời gian (phu_de)"),
          mac_dinh={"mau": "sang", "mau_rec": "nhan", "le": 0.06, "dai_goc": 0.1, "day": 5, "luoi": True, "tam": True, "nhan": "REC",
                    "tc_bat_dau": 0, "nhap_nhay": 1.0, "do_dac": 0.9},
          hop=HOP_KHUNG, toan_khung=True, dong=True,
-         sfx_goi_y=["bíp máy quay", "tiếng màn trập"],
          vi_du={})
 def ong_kinh(t, dur, W, H, c, p):
     mn = min(W, H)
     le, dg = float(p.get("le", 0.06)) * mn, float(p.get("dai_goc", 0.1)) * mn
     day = max(1.5, s_px(c, float(p.get("day", 5))))
     a = kep(float(p.get("do_dac", 0.9)))
-    co = mn * 0.045
-    key = (W, H, le, dg, day, p.get("mau"), bool(p.get("luoi", True)), bool(p.get("tam", True)), chuoi(p.get("nhan", "REC")), a)
+    # H-10: chữ nhãn/mã thời gian theo tham số (font/co/bong/hoa/dam/vien) → kênh chu.* — trước font phu_de, bóng 0.4, cỡ 0.045 hàn.
+    # cỡ bỏ trống = tỉ lệ với góc ngắm (hình học của chính khung này, không phải cỡ chữ riêng)
+    co = float(p.get("co") or 0) or dg * 0.45
+    kd_chu = kieu_dang(c, dict(p, mau_chu=p.get("mau", "sang"), co=round(co, 1)), "phu_de", "sang")
+    key = (W, H, le, dg, day, p.get("mau"), bool(p.get("luoi", True)), bool(p.get("tam", True)), chuoi(p.get("nhan", "REC")), a, _js(kd_chu))
     st = _TINH.get(key)
     if st is None:
         s, cv = be_mat(W, H)
@@ -252,8 +259,7 @@ def ong_kinh(t, dur, W, H, c, p):
             cv.drawLine(W / 2, H / 2 - L, W / 2, H / 2 + L, g)
         nhan = chuoi(p.get("nhan", "REC"))
         if nhan:
-            kd = kieu_dang(c, {"mau_chu": p.get("mau", "sang"), "font": "phu_de", "co": round(co, 1), "bong": 0.4}, "phu_de", "sang")
-            bc = bo_chu(c, nhan, kd, W * 0.4, co * 2)
+            bc = bo_chu(c, nhan, kd_chu, W * 0.4, co * 2, bao=bool(p.get("co")))
             bc.ve_khoi(cv, round(le + dg * 0.35 + co * 1.3), round(le + dg * 0.35 - bc.tren), op=a)
         st = unpremul_rgba(np_premul(s.makeImageSnapshot()))
         _TINH[key] = st
@@ -266,8 +272,7 @@ def ong_kinh(t, dur, W, H, c, p):
         cv2.circle(out, (int(cxr * S), int(cyr * S)), int(co * 0.36 * S), (r_, g_, b_, int(255 * a)), -1, cv2.LINE_AA, 3)
     # mã thời gian
     tc = _tc(float(p.get("tc_bat_dau", 0)) + t, c.fps or 30)
-    kd = kieu_dang(c, {"mau_chu": p.get("mau", "sang"), "font": "phu_de", "co": round(co * 0.9, 1), "bong": 0.4}, "phu_de", "sang")
-    bc = bo_chu(c, "00:00:00:00", kd, W * 0.6, co * 2, tach="ky_tu")
+    bc = bo_chu(c, "00:00:00:00", dict(kd_chu, co=round(co * 0.9, 1)), W * 0.6, co * 2, tach="ky_tu", bao=bool(p.get("co")))
     w_, h_ = int(bc.w + co), int(bc.duoi - bc.tren + co)
     s2, cv2_ = be_mat(w_, h_)
     ox, oy = int(co * 0.5), int(co * 0.5 - bc.tren)
@@ -287,14 +292,13 @@ def ong_kinh(t, dur, W, H, c, p):
 
 
 # ---------------------------------------------------------------- dải phim điện ảnh ----
-@dang_ky(id="mau.vien-phim", nhom="khung", ten="Dải phim điện ảnh (letterbox)",
+@dang_ky_an_toan(id="mau.vien-phim", nhom="khung", ten="Dải phim điện ảnh (letterbox)",
          mo_ta="hai dải tối trượt vào trên/dưới (hoặc trái/phải) tạo khung hình điện ảnh — đoạn kể chuyện, hồi tưởng, cảnh 'phim'",
          hop_nghia=["điện ảnh", "kể chuyện", "hồi tưởng", "nghiêm túc", "cinematic"],
-         tham_so={"day": "bề dày mỗi dải (× chiều cao khung, 0.1)", "ti_le": "tỉ lệ khung hình nhìn thấy (vd 2.39) — có thì thay day",
+         tham_so={"day": "bề dày mỗi dải (× chiều cao khung, 0.1)", "ti_le": "tỉ lệ rộng/cao khung hình nhìn thấy (> 0) — có thì thay day",
                   "mau": "màu dải (#000000)", "dai": "giây trượt vào (0.5)", "ra": "true = trượt ra ở cuối", "dai_ra": "giây ra (0.4)", "huong": "doc|ngang (doc = trên/dưới)"},
          mac_dinh={"day": 0.1, "mau": "#000000", "dai": 0.5, "ra": True, "dai_ra": 0.4, "huong": "doc"},
          hop=HOP_KHUNG, toan_khung=True, dong=True,
-         sfx_goi_y=["trầm điện ảnh", "whoosh chậm"],
          vi_du={})
 def vien_phim(t, dur, W, H, c, p):
     u = e_in_out(pha(t, 0, float(p.get("dai", 0.5))))
@@ -302,8 +306,8 @@ def vien_phim(t, dur, W, H, c, p):
         dr = float(p.get("dai_ra", 0.4))
         u = min(u, e_in_out((dur - t) / max(dr, 1e-3)) if t > dur - dr else 1.0)
     doc = p.get("huong", "doc") != "ngang"
-    if p.get("ti_le"):
-        tl = float(p["ti_le"])
+    tl = doc_so(p.get("ti_le"))[0] if p.get("ti_le") else None
+    if tl is not None and tl > 0.05:          # H-14: ti_le 0 / âm / chữ → trước ZeroDivisionError làm hỏng lượt dựng
         b = max(0.0, (H - W / tl) / 2) if doc else max(0.0, (W - H * tl) / 2)
     else:
         b = float(p.get("day", 0.1)) * (H if doc else W)

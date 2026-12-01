@@ -95,9 +95,9 @@ def lay_khung(video, t, W, H, du_an=None):
     return a
 
 
-def tach_nguoi(bgr):
-    """→ (alpha float32 HxW 0..1, nguon: "modnet"|"grabcut"|None)"""
-    if _alpha is not None:
+def tach_nguoi(bgr, chi_grabcut=False):
+    """→ (alpha float32 HxW 0..1, nguon: "modnet"|"grabcut"|None). chi_grabcut=True: bỏ qua mô hình (đang treo) — GrabCut CPU."""
+    if _alpha is not None and not chi_grabcut:
         try:
             a = _alpha.tach_anh(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), muc="cao")
             if a is not None:
@@ -140,26 +140,53 @@ def tach_nguoi(bgr):
     return a, "grabcut"
 
 
-def tach_nguoi_co_han(bgr, du_an=None, han=None):
+_LUONG_TREO = {}     # G-20: "mo_hinh" | "grabcut" → luồng tách người đã quá hạn mà CHƯA thoát (còn giữ card/CPU) — dùng chung cả tiến trình
+
+
+def _con_treo(loai):
+    t = _LUONG_TREO.get(loai)
+    if t is not None and t.is_alive():
+        return t
+    _LUONG_TREO.pop(loai, None)
+    return None
+
+
+def tach_nguoi_co_han(bgr, du_an=None, han=None, chi_grabcut=False):
     """1.2.21 (B3): tach_nguoi(bgr) chạy trong luồng daemon, chờ tối đa `han` giây (cau_hinh bia_tach_toi_da_giay, mặc định 90).
     → (alpha, nguon, ly_do): quá hạn / ném lỗi / không thấy người → (None, None, lý do) — bìa vẫn vẽ không tách người; luồng kẹt bị
-    bỏ lại (không giết được lệnh trên card) nhưng việc KHÔNG đứng im."""
+    bỏ lại (không giết được lệnh trên card) nhưng việc KHÔNG đứng im.
+    G-20 (1.2.23): luồng mô hình đã treo mà còn sống → các khung sau KHÔNG chờ lại `han` (trước: mỗi khung_t khác một lần 90 s + thêm
+    một luồng treo giữ GPU) mà đi thẳng GrabCut CPU (có hạn); lần treo đầu cũng thử ngay GrabCut cho chính khung đó. GrabCut cũng treo
+    → mọi khung sau bỏ tách ngay với cùng lý do. Tối đa 2 luồng treo / tiến trình."""
     if han is None:
         han = float((chung.cau_hinh() or {}).get("bia_tach_toi_da_giay", 90) or 90)
+    if _con_treo("grabcut") is not None:
+        return None, None, _LUONG_TREO.get("ly_do_grabcut") or "tách người (GrabCut) còn treo từ khung trước → bìa vẽ không tách người"
+    if _con_treo("mo_hinh") is not None:
+        chi_grabcut = True
+    if _alpha is None:
+        chi_grabcut = True                                   # không có mô hình: GrabCut là đường duy nhất (treo thì tính cho GrabCut)
     kq = {}
 
     def _w():
         try:
-            kq["r"] = tach_nguoi(bgr)
+            kq["r"] = tach_nguoi(bgr, chi_grabcut=chi_grabcut)
         except BaseException as ex:      # noqa
             kq["e"] = ex
-    t = threading.Thread(target=_w, daemon=True, name="bia-tach-nguoi")
+    t = threading.Thread(target=_w, daemon=True, name="bia-tach-nguoi" + ("-grabcut" if chi_grabcut else ""))
     t.start()
     t.join(han)
     if t.is_alive():
-        ly_do = f"tách người không trả về sau {han:.0f} s (card/CPU treo) → bìa vẽ không tách người"
-        chung.log(du_an, "bìa: " + ly_do)
-        return None, None, ly_do
+        if chi_grabcut:
+            ly_do = f"tách người (GrabCut CPU) không trả về sau {han:.0f} s → bìa vẽ không tách người (các khung sau bỏ tách ngay)"
+            _LUONG_TREO["grabcut"], _LUONG_TREO["ly_do_grabcut"] = t, ly_do
+            chung.log(du_an, "bìa: " + ly_do)
+            return None, None, ly_do
+        ly_do = f"tách người bằng mô hình không trả về sau {han:.0f} s (card/CPU treo)"
+        _LUONG_TREO["mo_hinh"], _LUONG_TREO["ly_do_mo_hinh"] = t, ly_do
+        chung.log(du_an, "bìa: " + ly_do + " → thử GrabCut CPU; các khung sau không chờ mô hình nữa")
+        a, ng, ly2 = tach_nguoi_co_han(bgr, du_an, han, chi_grabcut=True)
+        return a, ng, (None if a is not None else f"{ly_do}; {ly2}")
     if "e" in kq:
         ly_do = f"tách người lỗi ({str(kq['e'])[-160:]}) → bìa vẽ không tách người"
         chung.log(du_an, "bìa: " + ly_do)
@@ -216,6 +243,10 @@ def _anh_nen(p):
     return a
 
 
+_GOI_Y_GOC = ("nền bìa gradient cần góc: số độ trong -360..360 (0 = màu đầu bên trái → cuối bên phải, 90 = trên → dưới, quay theo chiều kim "
+              "đồng hồ) — ghi bia.phuong_an[].thiet_ke.nen.goc (hoặc quyết định kênh bia.nen.goc)")
+
+
 def _ve_nen(c, nen, khung_bgr, W, H, ctx):
     kieu = nen.get("kieu")
     if not kieu:
@@ -225,7 +256,15 @@ def _ve_nen(c, nen, khung_bgr, W, H, ctx):
         c.drawColor(_chu.mau_skia(gt or _mau_video(ctx, "toi")))
     elif kieu == "gradient":
         ms = gt if isinstance(gt, list) else [gt or _mau_video(ctx, "toi"), _mau_video(ctx, "toi")]
-        p = skia.Paint(); p.setShader(_chu._shader_gradient({"mau": ms, "goc": float(nen.get("goc", 90))}, (0, 0, W, H)))
+        # G-21: không còn 90° của máy → góc của thiết kế (thiet_ke.nen.goc) / của kênh (quyet_dinh bia.nen.goc) / thieu_truong (kèm miền giá trị)
+        goc = nen.get("goc") if nen.get("goc") is not None else _q(ctx, "bia.nen.goc", None)
+        try:
+            goc = float(goc) if goc is not None and not isinstance(goc, bool) else None
+        except (TypeError, ValueError):
+            goc = None
+        if goc is None or not -360 <= goc <= 360:
+            raise _lop.ThieuTruong("bia.nen.goc", _GOI_Y_GOC, "bia")
+        p = skia.Paint(); p.setShader(_chu._shader_gradient({"mau": ms, "goc": goc}, (0, 0, W, H)))
         c.drawRect(skia.Rect.MakeWH(W, H), p)
     elif kieu in ("anh", "kho") and ctx is not None and ctx.tai_nguyen(gt) and _anh_nen(ctx.tai_nguyen(gt)) is not None:
         img = _lop.anh_skia_tu_numpy(_anh_nen(ctx.tai_nguyen(gt)), bgra=True)
@@ -339,7 +378,15 @@ def _ve_hinh(c, hs, W, H, ctx):
     if a is None:
         return
     img = _lop.anh_skia_tu_numpy(a, bgra=True)
-    w = float(hs.get("w", 0.3)) * W; h = float(hs["h"]) * H if hs.get("h") else w * img.height() / img.width()
+    # G-21: không còn rộng 0.3 khung của máy — AI ghi w (hoặc chỉ h: máy giữ TỈ LỆ ẢNH thật, là số đo chứ không phải gu)
+    if hs.get("w") is not None:
+        w = float(hs["w"]) * W
+        h = float(hs["h"]) * H if hs.get("h") else w * img.height() / img.width()
+    elif hs.get("h"):
+        h = float(hs["h"]) * H
+        w = h * img.width() / img.height()
+    else:
+        raise _lop.ThieuTruong("bia.thiet_ke.hinh[].w", "bề rộng ảnh trên bìa (0..1 khung) — hoặc ghi h, máy giữ tỉ lệ ảnh", "bia")
     x, y = _goc_sang_tam(hs, w, h, W, H)
     c.save(); c.translate(x, y); c.rotate(float(hs.get("xoay", 0)))
     bo = float(hs.get("bo", 0))
@@ -360,7 +407,10 @@ def _ve_chu(c, cs, W, H, ctx, nen_mau_lay=None):
         if k not in kd:
             kd[k] = _q(ctx, "bia.chu." + k, None)
     kd = _lop.kd_tu_quyet(kd, ctx, "chu", lop="bia")               # dong/can còn thiếu → chu.dong / chu.can
-    kd["font"] = ctx.font_file(kd.get("font") or _q(ctx, "bia.chu.font", "tieu_de")) if ctx is not None else _chu.giai_font(kd.get("font"))
+    if isinstance(kd.get("font_duong"), str) and os.path.isfile(kd["font_duong"]):          # 1.4.2 (L04-1): font cong_thuc đã giải
+        kd["font"] = kd["font_duong"]
+    else:
+        kd["font"] = ctx.font_file(kd.get("font") or _q(ctx, "bia.chu.font", "tieu_de")) if ctx is not None else _chu.giai_font(kd.get("font"))
     rm = kd.get("rong_max", (cs.get("vi_tri") or {}).get("w"))
     rong = float(rm) * W if rm and float(rm) <= 1 else (float(rm) if rm else None)
     kd.pop("rong_max", None)
@@ -426,10 +476,65 @@ def _chong_chu(kiem_chu):
     return ra
 
 
+def _don_bia_cu(out, giu, du_an=None):
+    """G-19 (1.2.23): xoá mọi dung/bia-<số>.png (+ bản xem bia-<số>-xem.jpg) KHÔNG thuộc lần vẽ này — cau_noi glob `bia-*.png` rồi
+    giao hết cho khách, nên bìa cũ của lần trước (vd 8 phương án → nay 3) không được nằm lại. Xoá hỏng (tệp đang mở…) → RuntimeError
+    nêu tên tệp (thà dừng bìa còn hơn giao bìa cũ cho khách)."""
+    import glob as _glob, re as _re
+    hong = []
+    giu_ = {os.path.normcase(os.path.abspath(p)) for p in giu or []}
+    for f in _glob.glob(os.path.join(_glob.escape(out), "bia-*")):
+        ten = os.path.basename(f)
+        m = _re.fullmatch(r"bia-(\d+)(-xem\.jpg|\.png)", ten)
+        if not m:
+            continue
+        png = os.path.normcase(os.path.abspath(os.path.join(out, f"bia-{m.group(1)}.png")))
+        if png in giu_:
+            continue
+        try:
+            os.remove(f)
+        except FileNotFoundError:
+            pass
+        except OSError as ex:
+            hong.append(f"{ten} ({type(ex).__name__})")
+    if hong:
+        msg = "không xoá được bìa cũ " + ", ".join(hong) + " — đóng tệp đang mở rồi vẽ lại bìa (không thì bìa cũ bị giao cho khách)"
+        chung.log(du_an, "bìa: " + msg)
+        raise RuntimeError(msg)
+
+
+def _don_khi_hong(out, du_an, ex):
+    """G-19 (vòng 2): ve() hỏng giữa chừng (ThieuTruong ở phương án k, lỗi đọc khung…) → không phương án nào của lần này là kết quả
+    hợp lệ: xoá MỌI bia-<số>.png / bản xem (cũ của lần trước + dở của lần này) cùng bia-kiem.json, .bia-bam.txt cũ — cau_noi glob
+    `dung/bia-*.png` ở TRỌN: XEM và lúc giao, nên bìa cũ/dở không được nằm lại. Xoá hỏng (tệp đang mở) → RuntimeError nêu cả tệp
+    lẫn lỗi gốc (thà không có bìa còn hơn giao bìa cũ)."""
+    for ten in ("bia-kiem.json", ".bia-bam.txt"):
+        try:
+            os.remove(os.path.join(out, ten))
+        except FileNotFoundError:
+            pass
+        except OSError as ex_:
+            chung.log(du_an, f"bìa: không xoá được {ten} cũ ({type(ex_).__name__}: {ex_})")
+    try:
+        _don_bia_cu(out, [], du_an)
+    except RuntimeError as ex_don:
+        raise RuntimeError(f"{ex_don}. Lỗi vẽ bìa gốc: {type(ex).__name__}: {ex}") from ex
+    chung.log(du_an, f"bìa: vẽ lỗi ({type(ex).__name__}: {ex}) → đã xoá bìa cũ/dở trong dung/ để không bị hiện hay giao nhầm")
+
+
 def ve(du_an, bia_spec, ctx, nguon=None):
-    """→ [bia-1.png, …] (một bìa mỗi phương án AI đưa); ghi dung/bia-kiem.json (so_dong, chong_chu, hộp thật, tương phản, đè mặt)"""
-    W, H = (ctx.W, ctx.H) if ctx is not None else (1080, 1920)
+    """→ [bia-1.png, …] (một bìa mỗi phương án AI đưa); ghi dung/bia-kiem.json (so_dong, chong_chu, hộp thật, tương phản, đè mặt).
+    Lỗi bất kỳ (kể cả ThieuTruong) → dọn hết bìa cũ/dở (G-19) rồi ném lại NGUYÊN lỗi (quy_trinh._ve_bia ghi thieu_truong/bia_loi cho AI)."""
     out = os.path.join(du_an, "dung"); os.makedirs(out, exist_ok=True)
+    try:
+        return _ve(du_an, bia_spec, ctx, nguon, out)
+    except Exception as ex:
+        _don_khi_hong(out, du_an, ex)
+        raise
+
+
+def _ve(du_an, bia_spec, ctx, nguon, out):
+    W, H = (ctx.W, ctx.H) if ctx is not None else (1080, 1920)
     nguon = nguon or (ctx.nguon if ctx is not None else None) or []
     nguon = [n.get("duong") if isinstance(n, dict) else n for n in nguon]          # kế hoạch lưu {duong, vai}
     nguon = [n for n in nguon if n]
@@ -460,6 +565,7 @@ def ve(du_an, bia_spec, ctx, nguon=None):
             if open(p_bam, encoding="utf-8").read().strip() == bam:
                 cu = [x["file"] for x in (chung.doc_json(os.path.join(out, "bia-kiem.json"), {}) or {}).get("bien_the", []) if os.path.isfile(x.get("file", ""))]
                 if len(cu) == len(ds_tk):
+                    _don_bia_cu(out, cu, du_an)
                     return cu
         except OSError:
             pass
@@ -485,6 +591,9 @@ def ve(du_an, bia_spec, ctx, nguon=None):
             ket["tach_nguoi"] = ket["tach_nguoi"] or nguon_alpha
             if alpha is None:                           # bìa vẫn ra (nền + khối + chữ), báo máy đã bỏ người để AI/khách biết
                 ket["may_sua"].append({"id": "bia_khong_tach_nguoi", "bia": so, "khung_t": t_so, "ly_do": ly_do_khong or "tách người không có kết quả"})
+            elif nguon_alpha == "grabcut" and _con_treo("mo_hinh") is not None:   # G-20: mô hình treo → người tách bằng GrabCut (mép thô hơn)
+                ket["may_sua"].append({"id": "bia_tach_nguoi_grabcut", "bia": so, "khung_t": t_so,
+                                       "ly_do": (_LUONG_TREO.get("ly_do_mo_hinh") or "mô hình tách người treo") + " → người tách bằng GrabCut CPU (mép thô hơn)"})
         surf = skia.Surface(W, H); c = surf.getCanvas(); c.clear(skia.ColorBLACK)
         nen = dict(tk.get("nen") or {})
         if not nen.get("kieu"):                      # thiết kế không ghi nền → nền của KÊNH (quyet_dinh bia.nen) — không còn khung_mo 0.4/0.3 trong máy
@@ -532,6 +641,10 @@ def ve(du_an, bia_spec, ctx, nguon=None):
                    "so_dong": int(meta.get("so_dong") or 1), "co": kd.get("co"), "tuong_phan": round(tp, 2), "dat": trong and tp >= tp_min}
             if meta.get("thieu_glyph"):
                 muc["font_thieu_dau"] = meta["thieu_glyph"]
+            fm = sorted(getattr(ctx, "font_mat", None) or []) if ctx is not None else []
+            if fm:                                   # 1.4.2 (L06-1): font đã chọn mà tệp mất → bìa KHÔNG đạt (trước: rơi BVP mà bia-kiem vẫn đạt)
+                muc["font_mat"] = fm
+                muc["dat"] = False
             kiem_chu.append(muc)
         chong = _chong_chu(kiem_chu)                 # 1.2.21: chồng chữ giữa các khối — ĐO và báo, không tự dời (AI quyết)
         img = surf.makeImageSnapshot()
@@ -554,11 +667,7 @@ def ve(du_an, bia_spec, ctx, nguon=None):
                                 "chu": kiem_chu, "chong_chu": chong, "so_dong": {k["id"]: k["so_dong"] for k in kiem_chu},
                                 "dat": all(k["dat"] for k in kiem_chu) and ((len(mats) >= 1) if can_mat else True)})
         paths.append(p)
-    for so in range(len(ds_tk) + 1, 7):
-        try:
-            os.remove(os.path.join(out, f"bia-{so}.png"))
-        except OSError:
-            pass
+    _don_bia_cu(out, paths, du_an)                    # G-19: xoá MỌI bia-N.png không thuộc lần vẽ này (trước chỉ tới bia-6, công thức cho 8)
     chung.ghi_json(os.path.join(out, "bia-kiem.json"), ket)
     if bam:
         try:

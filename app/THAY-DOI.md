@@ -7,6 +7,208 @@
 
 Mỗi bản phát hành ghi ở đây (mới nhất trên cùng). `cap_nhat.py` in mục này cho người dùng khi có bản mới.
 
+## 1.4.2 — 30/11/2026 — SỬA NHANH BẰNG MÁY · LÀM ĐẸP · LỊCH ĐẠO DIỄN · ÍT TOKEN HƠN · BỚT GIẬT
+**Dựng nhanh hơn, tốn ít token hơn**
+- Cùng một video, AI dựng xong nhanh hơn khoảng một phần tư và dùng ít hơn một nửa số token so với bản trước.
+- Máy chọn cách dựng hợp với từng máy (card đồ hoạ nào dùng được thì dùng), không còn bị ép về chế độ chậm.
+**Bàn dựng**
+- «Sửa nhanh bằng máy»: kéo thanh nhạc nền, tiếng động, cỡ phụ đề, hoặc bỏ nhạc / bỏ phụ đề, rồi bấm «Áp dụng thành bản mới». Máy làm trong vài chục giây, không tốn lượt AI, bản cũ vẫn giữ.
+- Nút «Mở rộng chat» và vạch kéo để chỉnh bề rộng đoạn chat.
+- Video đã dời chỗ: thẻ video báo rõ và có nút «Chỉ chỗ mới…».
+**Làm đẹp (mặc định TẮT, chỉ chạy khi bạn bật)**
+- Mịn da, trắng sáng da, môi hồng, thon mặt theo khuôn mặt: chỉ vùng da / môi / đường hàm đổi, nền giữ nguyên. Xem thử trước / sau ngay trên khung đang dừng.
+- Lần đầu dùng môi hồng / thon mặt: vào Hệ thống › Claude & máy › «Tự sửa máy» để cài bộ điểm mặt (khoảng 40 MB).
+**Đạo diễn kênh**
+- «Lịch tự động»: ý tưởng video mỗi sáng 7:00 và đọc số liệu kênh thứ Hai 8:00 có sẵn, sửa giờ / thứ / tắt được.
+- Đọc kênh từ link (YouTube đọc đủ số liệu từng video; TikTok đọc số tổng), nghe được lời trong clip, tìm video mẫu thật.
+- Nút «Dựng ngay theo câu lệnh này»: chuyển kịch bản / hướng edit sang việc dựng chỉ một cú bấm.
+**Video đẹp hơn**
+- Bớt giật: chuyển cảnh không còn nháy một khung, mối cắt khớp đúng khung hình, khung hình theo nhịp của video gốc.
+- Máy đo đèn nhấp nháy trong video gốc và có cách khử nháy.
+- Font đúng như đã chọn; tệp font mất thì báo rõ, không tự đổi sang font khác.
+- Cắt không còn cụt đầu chữ; phụ đề không còn chữ hoa giữa câu.
+**Kho và hồ sơ**
+- Kho tài nguyên (nhạc, tiếng động, nền, icon, font, LUT, khoảng 8 GB) tải riêng từ Google Drive: nút ở Hệ thống › Chẩn đoán & kho.
+- Hồ sơ kênh hiện đúng danh sách video đã giao. Logo chọn bằng nút «Chọn ảnh…».
+- Ô tìm kiếm tìm được cả nội dung đoạn chat. Hồ sơ học mẫu / thử gom vào một nhóm riêng. Mở app vào kênh dùng gần nhất.
+**Sửa lỗi**
+- Không còn chữ «null» hay chữ kỹ thuật lộ ra màn hình. Cửa sổ nhỏ không còn chữ đè lên nhau.
+- Diễn hoạ 3D chỉ hiện số đo thật của video; số nào không có thì hiện «—».
+- Bảo mật: Studio chỉ đọc tệp trong các thư mục bạn đã chọn.
+
+## 1.4.1 — 27/11/2026 — GENoS STUDIO · DIỄN HOẠ 3D · PHÁT LẠI QUÁ TRÌNH DỰNG THẬT
+**Tên mới, logo mới**
+- Ứng dụng đổi tên thành GENoS Studio, logo mới trên cửa sổ, trong ứng dụng và ở lối tắt ngoài Desktop. Lối tắt cũ «Studio dựng video» tự đổi tên thành «GENoS Studio» ở lần mở đầu tiên (lối tắt đã ghim ở thanh tác vụ giữ nguyên chỗ ghim).
+**Diễn hoạ 3D**
+- Nút mới «Diễn hoạ 3D» trên thanh trên cùng: mở chế độ toàn màn hình, xem AI dựng video trong không gian 3D — kho tư liệu, lời thoại, màn xem trước, bảng màu, dòng thời gian, các con trỏ AI làm việc song song.
+- Đang có video dựng: cảnh 3D chạy theo việc thật — đúng phần Đọc / Tư duy / Dựng, phần trăm tiến độ và các dòng thao tác thật của AI.
+- Video đã dựng xong: phát lại ĐÚNG quá trình đã làm video đó — tên tệp gốc, từng bước máy đã chạy kèm số giây thật, lời thoại thật (đoạn bị cắt gạch đỏ kèm lý do), từng lần AI tự sửa dòng thời gian, số bản dựng thử, nghe lại mối cắt, LUFS; dòng thời gian, chữ nhấn, tư liệu chèn, nhịp zoom vẽ đúng theo video; đồng hồ «thời gian máy thật» chạy song song và bảng số liệu thật ở cuối.
+- Nút «▶ Phát lại»: tua ×3,2 cả quá trình — 9 con trỏ AI chạy cùng lúc (dựng, chữ, màu, âm, cắt, tư liệu, zoom, soi khung, nghe lại) với số liệu thật, mỗi nhát cắt bắn tia lửa; hết quá trình thì video thành phẩm bay ra giữa màn hình và phát luôn.
+- Không có việc nào: phát bản trình diễn trọn vòng để quay giới thiệu. Có chỉnh tốc độ, 3 bộ màu, «Chỉ cảnh 3D», toàn màn hình; bấm Esc để thoát.
+**Sửa lỗi**
+- Hồ sơ kênh đặt «Thư mục giao video» riêng (ví dụ ổ D:, E:, F:): video giao ra đó giờ phát được trong chat và trên Bàn dựng; dòng thời gian, chỉnh màu trực tiếp hiện đủ.
+- Đổi tên hoặc dời thư mục video đã giao (ví dụ thêm dấu «-» vào tên thư mục): Studio tự tìm lại video theo dấu dự án và sửa đường dẫn.
+- Cửa sổ nhỏ (laptop): Bàn dựng không còn bị bóp — video và bảng chỉnh màu hiện đủ, cả cột cuộn một mạch, ô soạn dính đáy. Khu Đạo diễn kênh: chữ hướng dẫn không còn đè lên ô soạn.
+- Đạo diễn kênh: góc «Bộ não của kênh» không còn hiện chữ «null»; nhãn mô hình AI của việc mới hiện đúng tên; hộp «Phong cách nhanh» không còn lộ ra dưới đáy trang.
+
+## 1.4.0 — 26/11/2026 — GIAO DIỆN GENOS MỚI · BÀN DỰNG · GIỮ MỌI BẢN ĐÃ GIAO · ĐẠO DIỄN KÊNH
+**Giao diện mới**
+- Studio khoác giao diện GenOS mới, ba bộ màu: Đêm xanh, Xanh lá GenOS, Nền sáng (đổi ở thanh trên cùng, áp cả trình chỉnh sửa, tải lại vẫn giữ).
+- Soạn việc hai chế độ: «Cơ bản» (gõ như chat, có lựa chọn nhanh) và «Chuyên nghiệp» (điền từng mục). Thông số dựng bấm chọn hoặc gõ mô tả; rê chuột vào chữ «i» để xem hướng dẫn.
+- Sân khấu «AI đang dựng» hiện tiến độ thật của video đang làm; thu nhỏ được.
+**Bàn dựng**
+- Video giao xong mở ngay trên Bàn dựng: video lớn, dòng thời gian có sóng âm.
+- Bấm vào dòng thời gian để ghim góp ý đúng mốc giờ, gửi một lần cho AI sửa; ghim tự chuyển «Đã sửa».
+- «Sửa nhanh»: chọn lỗi hay gặp trong danh sách có sẵn để AI sửa, không phải gõ dài.
+- Chỉnh màu trực tiếp: kéo thanh là thấy ngay trên khung hình, có xem trước và sau; «Áp dụng thành bản mới» do máy xuất — không tốn lượt AI.
+**Sửa video không còn mất bản cũ**
+- Mỗi lần AI sửa và giao lại, bản trước được giữ trong thư mục «cac-ban» cạnh video (tối đa 6 bản mỗi video).
+- Xem lại, so sánh hai bản cạnh nhau (phát đồng bộ), «Dùng bản này» để lấy lại bản trước.
+**Đạo diễn kênh**
+- Khu mới «Đạo diễn kênh»: 5 hướng làm việc (mỗi hướng một đoạn chat riêng), có gợi ý bấm sẵn và nút «Bước tiếp theo».
+- Bộ não Đạo diễn riêng cho từng kênh: nạp nhanh, nhập tay, cập nhật bằng lời, xuất / nhập file, tải và nhập phiếu Word.
+- Đạo diễn có thể tìm tin ngành và đọc trang kênh trên mạng khi cần trả lời.
+- Điều khoản sử dụng cập nhật bản 1.3 (mục 5.3: Đạo diễn kênh được tìm và đọc trang web công khai; video và dữ liệu dựng vẫn ở trên máy bạn). Lần đầu mở bản này, bấm «Tôi đồng ý» một lần.
+**Gọn gàng hơn**
+- Hai hồ sơ kênh trùng nhau: Studio nhận ra và cho «Gộp làm một» (giữ mọi việc và dự án).
+- Thư mục hoặc tệp có tên tiếng Việt chép từ máy Mac / ổ ngoài (ví dụ «MÁY TÍNH 2», «Rèm») không còn bị báo «không thấy tệp» khi mở dự án.
+- Dọn rác: xoá việc là dọn luôn tệp Đạo diễn tạo cho việc đó; bảng Dọn rác báo dung lượng các bản đã giữ.
+
+## 1.3.0 — 26/11/2026 — BỘ NÃO RIÊNG TỪNG KÊNH · CẮT THÔ CHUẨN · HIỂU ĐÚNG YÊU CẦU · TRÌNH CHỈNH SỬA NGAY TRONG STUDIO
+**Bộ não riêng cho từng kênh — AI không bao giờ quên**
+- Mọi tin bạn nhắn được Studio ghi vào bộ não của kênh TRƯỚC khi gửi cho AI. Lời chê, lời dặn về cách làm được nhớ cho cả kênh và AI báo lại một dòng «Mình đã nhớ cho kênh: …».
+- Mỗi video mới, Studio tự nạp toàn bộ bộ não kênh cho AI (điều bạn đã dặn, đã chê, tên riêng hay bị nghe nhầm, video nào bạn chưa ưng và vì sao). Chat dài bao nhiêu cũng không phai.
+- Điều AI tự suy ra chỉ là «nhận xét», không thành lệnh cấm — chỉ điều bạn nói mới ràng buộc.
+- Tab mới «Bộ não kênh» trong hồ sơ: xem, sửa, gỡ, xác nhận từng điều; dặn thêm; xuất / nhập bộ não khi đổi máy.
+- Cập nhật lên bản này: Studio tự đọc lại sổ kênh, góp ý cũ và MỌI đoạn chat cũ của từng hồ sơ để dựng bộ não — mở chat mới là dùng được ngay.
+**Cắt thô chuẩn hơn hẳn**
+- Studio đo tiếng nói theo cả tần số và cao độ (không chỉ độ to): bắt được chỗ lặng thật, «ừmmm / ờờờ» kéo dài, hơi thở, đoạn nghi nói lặp.
+- Một «biên kịch» AI riêng đọc toàn bộ lời ngay khi mở video: bỏ câu nói hỏng (giữ lần nói lại), câu lặp, câu bỏ dở, từ đệm; chọn quãng nghỉ giữa câu theo nhịp nói của chính bạn.
+- Mép cắt đặt ở chỗ lặng thật, không cắt vào chữ; chỗ nói liền không có điểm cắt sạch thì giữ lại và báo rõ thay vì cắt cụt chữ.
+- Sau mỗi lần dựng, Studio NGHE LẠI thành phẩm: mối cắt nào mất chữ, lọt nửa chữ thì phải sửa xong mới được giao.
+**Hiểu đúng yêu cầu, làm đủ từng mục**
+- AI lập «phiếu yêu cầu» từ tin của bạn: từng ý một, kèm nguyên văn. Trước khi giao phải chấm từng mục (đạt kèm bằng chứng / không làm được vì sao). Mục đếm được (số bìa, có B-roll, có tách người không…) Studio tự đối chiếu.
+- Gửi nhiều video một lần: AI đọc tin và danh sách tệp để tách đúng mỗi video một việc, tư liệu dùng chung tự chia cho từng video (không còn phải gõ đúng «thành N video»).
+**Máy yếu tự chỉnh**
+- Máy yếu hoặc lỗi máy lặp lại (card treo, hết RAM, ffmpeg treo): một kỹ thuật viên AI chạy ngầm đọc thông số máy + lỗi rồi chỉnh cấu hình cho chạy ổn (chạy bằng CPU, làm từng phần một, mô hình nghe chữ nhẹ hơn…). Chỉ đổi cấu hình, hoàn tác được.
+**Sửa tay ngay trong Studio (thay xuất CapCut)**
+- Video giao xong có nút «Trình chỉnh sửa»: kéo thả chữ/lớp trên hình, sửa chữ, font, cỡ, màu, viền, kéo dời / cắt / tách đoạn trên dòng thời gian, sửa phụ đề cả video, hoàn tác (Ctrl+Z).
+- Hình xem trước do chính máy dựng vẽ — thấy gì xuất nấy.
+- Cắt theo lời thoại: bôi chọn chữ trong bản lời → cắt; video và mọi lớp phía sau tự dời theo, mép cắt tự bám chỗ lặng thật.
+- Tab «Nhờ AI»: chọn một lớp rồi nhắn («làm chữ này nổi hơn») — AI sửa đúng lớp đó, giữ nguyên chỗ bạn đã tự sửa.
+- «Dựng & giao» ra bản đầy đủ bất cứ lúc nào. Bỏ nút «Xuất sang CapCut».
+**AI làm việc như một đạo diễn**
+- Claude chỉ dùng công cụ của Studio (không tự chạy lệnh): tự dựng, tự xem thành phẩm, tự sửa tới khi ưng rồi mới giao.
+- Mỗi video một phiên: nhắn sửa video nào là AI tiếp đúng video đó.
+- Máy chỉ ĐO (chữ che mặt bao nhiêu %, đọc kịp không, chữ chồng nhau…) — không chặn đứng việc vì luật thẩm mỹ; AI hoặc bạn quyết.
+**Cổng AI**
+- Hệ thống → Cài đặt: dùng gói Claude của bạn (như cũ) hoặc khoá API Anthropic riêng.
+- «Cách Claude làm việc»: Đạo diễn 1.3 (mặc định) · Một lần (1.2.25) · Nhiều lượt (1.2.23).
+
+## 1.2.25 — 21/11/2026 — CHAT DÀI KHÔNG CÒN ĐỐT TOKEN · XEM ĐƯỢC TOKEN MỖI CHAT · HỘP HỆ THỐNG CHIA TAB
+**Chat dùng lâu không còn tốn token tăng dần**
+- Trước đây mỗi chat giữ một phiên Claude mãi: chat càng nhiều video, mỗi lần gọi Claude càng phải đọc lại cả lịch sử (có chat lên tới 700 nghìn token mỗi lần gọi, một yêu cầu tốn gấp 4–5 lần bình thường).
+- Nay: gửi VIDEO MỚI vào chat cũ → Studio mở phiên Claude mới kèm bản bàn giao (các dự án đã làm, ý đồ từng video, những điều bạn đã dặn «từ giờ / mọi video…»). Video mới một clip trong chat cũ cũng đi luồng Một lần (tiết kiệm). Muốn ghép / chèn clip vào video đã làm thì nói rõ, ví dụ «ghép vào video trước», «làm b-roll cho video lúc nãy» → Studio giữ phiên cũ để nhớ video đó.
+- Nhắn SỬA khi phiên đã dài (mặc định trên 150 nghìn token) → Studio nén phiên lại trước rồi mới làm — vẫn nhớ video đang sửa. Đổi ngưỡng ở Hệ thống → Cài đặt (0 = tắt).
+- Claude không còn chạy lệnh nền rồi «tự thức dậy» liên tục (mỗi lần thức dậy là một lượt mang cả phiên) — Studio tự chờ máy dựng, không tốn lượt.
+- Điều bạn dặn cho cả kênh được nhắc ghi vào góp ý kênh — đổi phiên không mất gu kênh.
+- Ghi nhớ tự động của Claude tách riêng theo từng kênh (trước dùng chung mọi kênh). Ghi nhớ cũ được chép sang, không mất.
+- Lượt ngắn «sửa lỗi máy báo» dùng Sonnet (rẻ hơn); lượt lên công thức và nhìn lại thành phẩm vẫn dùng mô hình chính. Đổi ở Cài đặt.
+- Claude không đọc mã của Studio nữa (trước có lúc đọc để mò cách vòng qua lỗi — tốn lượt, dễ làm sai quy trình).
+**Biết chat nào tốn bao nhiêu**
+- Hệ thống → tab «Token & báo lỗi»: token Claude 7 ngày qua theo ngày, các chat tốn nhiều nhất, độ dài phiên hiện tại của từng chat.
+- Studio gửi SỐ ĐO của từng lượt Claude (token, thời gian, số lần gọi, loại lỗi — không gửi video, lời nói, yêu cầu, tên tệp) về người bán để tìm chỗ tốn và sửa ở bản sau. Điều khoản lên 1.2 (thêm mục 5.5) — bạn đồng ý lại một lần; tắt được ở tab Token & báo lỗi.
+**Hộp Hệ thống gọn**
+- Góc dưới bên trái có ô PHIÊN BẢN riêng, có nhãn «Có bản mới» — bấm vào mở thẳng mục cập nhật.
+- Hộp Hệ thống chia tab: Phiên bản & cập nhật (kèm «Có gì mới») · Bản quyền · Claude & máy · Cài đặt · Dung lượng · Token & báo lỗi · Chẩn đoán & kho. Studio nhớ tab bạn xem lần trước.
+**Ổ đĩa đầy giữa chừng không còn làm việc kẹt «đang làm»**
+- Trước: ổ chứa dữ liệu Studio hết chỗ lúc máy đang dựng → Studio không ghi được trạng thái việc → chat báo «đang làm» mãi tới khi mở lại Studio. Nay Studio giữ các lần ghi đó và tự ghi lại ngay khi bạn dọn được chỗ trống.
+
+## 1.2.24 — 18/11/2026 — TỐN LƯỢT CLAUDE ÍT HƠN 5–10 LẦN · KHÔNG CẮT GIỮA LỜI · TÁCH NGƯỜI NHANH HƠN · MÀU KÊNH · Ổ ĐĨA GỌN
+**Một video tốn ít lượt Claude hơn nhiều**
+- Việc mới có một video: máy tự đọc video, Claude lên công thức một lượt, máy tự dựng — lúc máy làm KHÔNG tốn lượt Claude. Claude chỉ được gọi lại để sửa lỗi máy báo và nhìn lại thành phẩm (vẫn soi được khung ở bất kỳ giây nào).
+- Đo trên 4 video thật: 0,5–1,8 triệu token mỗi video (trước 4–16 triệu). Lô 4 video chạy cùng lúc xong trong khoảng 40 phút.
+- Việc có kèm ảnh, giọng, video mẫu, thư mục… vẫn làm như cũ. Muốn luôn làm kiểu cũ: Cài đặt → «Cách Claude làm việc: Nhiều lượt».
+- Bước máy nặng còn chạy: Claude dừng lượt và Studio tự chờ, không gọi lại liên tục để hỏi.
+**Không cắt vào đoạn đang nói**
+- Mọi mối cắt đặt ở chỗ lặng thật. Mối nào rơi giữa câu đang nói, máy đưa Claude hai cách cắt sạch (giữ thêm hay bỏ bớt lời) để chọn theo ý câu; lần sau máy tự dời về chỗ lặng gần nhất, ưu tiên giữ lời.
+**Tách người (chữ sau đầu) nhanh hơn**
+- Chỉ tách những giây có lớp nằm sau người, không tách cả đoạn dài.
+- Máy bận nhiều việc cùng lúc: tách người nhanh hơn 2–2,4 lần.
+**Màu kênh**
+- Hồ sơ kênh có mục «Màu kênh»: chọn một LUT + độ mạnh áp cho mọi video của kênh, kèm tuỳ chọn cân màu da cho đều giữa các video quay khác đèn, áp cả cho B-roll và bản xuất CapCut. Không bật thì giữ màu gốc như cũ.
+- LUT được áp khi video còn 10-bit (màu mịn hơn).
+**Ổ đĩa gọn hơn**
+- Video giao ra thư mục giao dùng chung một bản trên ổ với thành phẩm (không chép đôi). Dọn rác tự gộp các bản chép trùng của bản cũ (không xoá gì).
+- Ảnh lớp chữ chỉ lưu phần trong khung; khúc dựng cũ xoá ngay khi dựng xong; kiểm chỗ trống trước khi dựng — ổ đầy thì báo ngay, không chạy rồi hỏng giữa chừng.
+- Dọn rác gỡ ảnh nhúng trong nhật ký AI cũ hơn 7 ngày (giữ chữ — nhắn sửa việc cũ vẫn được).
+**Bố cục**
+- Lớp che mặt mà phía đặt hết chỗ: máy tự dời sang phía khác của mặt thay vì dừng hỏi.
+
+## 1.2.23 — 15/11/2026 — RÀ TOÀN BỘ MÃ: 305 CHỖ SỬA · KHÔNG TREO, KHÔNG MẤT VIỆC · GIỌNG NÓI AI TRONG CHAT · BÁO LỖI TỰ ĐỘNG
+Bản này rà lại toàn bộ 140 tệp mã, sửa 305 lỗi đã kiểm chứng (mỗi lỗi có người sửa và người kiểm riêng).
+**Hết lượt, mất mạng, tắt máy — không mất việc, không chờ vô hạn**
+- Hết lượt Claude theo TUẦN ("resets Nov 20, 8am", "Mon 10am", "in 3 days"…): Studio đọc đúng ngày giờ mở lại, chờ tới đó rồi tự làm tiếp. Giới hạn tốc độ ngắn (429) tách riêng, chỉ chờ vài phút.
+- Lỗi Claude chỉ hiện ở dòng lỗi, hết đăng nhập, Claude không khởi động được: Studio nhận đúng loại và xử lý đúng (đăng nhập lại xong thì tự làm tiếp) — không còn tự làm tiếp liền 8 lần trong một phút rồi dừng.
+- Tắt Studio / mất điện nhiều lần liên tiếp: việc dở và tin bạn gửi thêm đều được ghi xuống đĩa trước, mở lại là làm tiếp. Tệp dữ liệu ghi an toàn, mất điện không làm hỏng việc.
+- AI lặp vô ích không còn đốt hết lượt của bạn: Studio đo tiến độ thật, không tiến thì đổi cách hoặc báo.
+- Mọi lệnh nặng (ffmpeg, nhận giọng, học mẫu, kho, xuất CapCut, cập nhật) đều có hạn và dừng sạch cả cây tiến trình khi treo.
+**Giọng nói AI dùng được ngay trong chat**
+- Nhắn "đọc đoạn này bằng giọng trong file trên" → AI tự nhân bản giọng từ tệp mẫu và tạo giọng đọc. Chưa có khoá giọng nói thì AI chỉ cách nhập (không còn báo nhầm "Studio không có chức năng").
+- Lời dài tự chia đoạn rồi ghép thành một tệp; báo trước số lượt sẽ dùng. Máy chủ chậm thì lấy lại được giọng đã tạo — không trừ lượt lần hai.
+- Chèn giọng đọc vào video có sẵn: nhạc tự né theo, tắt được tiếng gốc trong đoạn đó.
+**Báo lỗi tự động**
+- Khi gặp lỗi, Studio tự gửi báo cáo kỹ thuật về nhà sản xuất để sửa nhanh — KHÔNG gửi video, âm thanh, hình ảnh, lời nói, tên tệp hay đường dẫn của bạn. Tắt được ở mục Hệ thống; xem được đúng nội dung sẽ gửi.
+- Điều khoản sử dụng lên 1.1 (thêm mục 5.4 về báo lỗi): bạn bấm "Tôi đồng ý" một lần.
+**Studio không mang gu riêng**
+- Gỡ các bộ phong cách mẫu và mọi màu/font mặc định của người bán (kênh mới không còn tự mang màu vàng; góp ý kênh không còn kéo theo gu có sẵn). Mọi lựa chọn hình ảnh, âm thanh do AI và kênh của bạn quyết.
+- Kiểu chữ CapCut ghim từ Kho nay dựng đúng kiểu đã chọn.
+**Ngôn ngữ**
+- Mặc định nghe tiếng Việt; nhắn rõ ngôn ngữ khác (vd "video tiếng Anh") thì AI nhận lời đúng ngôn ngữ đó.
+**Mọi máy**
+- Windows không có winget vẫn cài được ffmpeg/uv. Bộ cài tắt Studio cũ trước khi chép, không báo nhầm "mã sai" sau khi kích hoạt. Cập nhật tải nối tiếp khi mạng chập chờn và tự quay về bản cũ nếu cài hỏng. Chạy được sau proxy, khi ổ sắp đầy, với ffmpeg bản cũ, đường dẫn có dấu.
+- Linux chưa được hỗ trợ chính thức (ghi rõ trong bộ cài và Bác sĩ máy).
+- Giao diện: cửa sổ hẹp vẫn dùng được cột trái; video ngang hiện đúng tỉ lệ; bấm gửi hai lần không tạo hai việc.
+
+## 1.2.22 — 13/11/2026 — KHÔNG TREO, KHÔNG CHỜ · HẾT "BỤP" · ZOOM MƯỢT · AI "NGHE" ĐƯỢC · HỌC MẪU CÓ SỐ % · ĐIỀU KHOẢN SỬ DỤNG
+**Chạy tới khi xong — không treo, không bắt bạn gõ "tiếp tục"**
+- Hết lượt Claude ("You've hit your session limit · resets …"): Studio nhận ra, TỰ CHỜ đúng giờ mở lại (đọc cả múi giờ) rồi làm tiếp. Trước đây câu này không được nhận ra nên việc dừng hẳn.
+- Lượt Claude kẹt (không có bước mới 25 phút): Studio tự ngắt và cho làm tiếp ngay; video chưa giao thì Studio tự cho làm tiếp tới 8 lần — kể cả khi Claude dừng vì lỗi hay hỏi lại giữa chừng (AI tự quyết, ghi lựa chọn để bạn sửa sau).
+- Studio bị tắt giữa chừng (mất điện, tắt máy): mở lại là tự làm nốt việc dở.
+- Máy chủ Claude quá tải: tự chờ lùi dần rồi làm tiếp. Mất mạng: tự làm tiếp khi có mạng.
+- Lỗi thật sự không tự sửa được: báo thẳng một dòng «LỖI CẦN BÁO NHÀ SẢN XUẤT» kèm mã việc — không treo, không im lặng.
+- AI tự tắt và chạy lại bước dựng treo của chính việc đó (`nhanh huy-buoc`) thay vì hỏi bạn.
+- Bỏ ước tính "còn khoảng N phút" và các thanh tiến độ (ước sai làm bạn chờ "1 phút" cả tiếng) — chỉ hiện "Claude đang làm video" + thời gian đã chạy.
+**Claude không còn "out" vô cớ · đăng nhập một cửa sổ**
+- Studio chỉ báo "chưa đăng nhập" khi Claude Code trả lời RÕ là chưa đăng nhập 3 lần liên tiếp (trước: máy bận một lần là báo "Claude chưa sẵn sàng" và chặn gửi việc).
+- Nút "Đăng nhập Claude" mở ĐÚNG MỘT cửa sổ, chạy `claude auth login` (không còn câu hỏi "trust this folder", đăng nhập xong tự đóng), bấm lặp không mở thêm; Linux tự mở terminal. Bộ cài Mac đăng nhập ngay trong cửa sổ cài.
+**Mọi máy**
+- Bộ cài Mac giữ quyền chạy sau khi giải nén. Linux đọc đúng RAM. Tên tệp chép từ Mac (Unicode NFD) mở được trên Windows/Linux. ffmpeg thiếu bộ lọc camera mới → tự dùng cách cũ. Đo mép cắt ít RAM (video dài trên máy 8 GB). Windows cài lại DirectML sau gói chung (tách người chạy trên card). Mac: thư mục dự án mặc định ~/Movies. Ảnh ghép cho AI có dấu tiếng Việt trên Mac/Linux. "Tự sửa tất cả" không còn lỗi.
+**Code trung tính — máy không có gu**
+- Gỡ các số thẩm mỹ còn trong lõi: bảng mức nhạc nhẹ/vừa/nổi, bộ né giọng mặc định, trần SFX −3 dB, nhịp cắt "vừa" áp lặng lẽ, dáng flash 30/70, độ mờ/tối nền mới, font cố định cho chữ thân/viết tay, lọc "tiếng ≤ hoạt ảnh + 0,8 s", khuôn quyết định in giá trị ví dụ, bộ học tự bịa màu/sửa số đo. Các lựa chọn này giờ do AI/kênh ghi; máy chỉ giữ chặn vật lý (tiếng không to hơn giọng, đọc kịp, vùng an toàn, không vỡ tiếng).
+**Cắt ghép — hết tiếng "bụp bụp", hết cắt vào câu nói**
+- Mỗi mối cắt giọng mờ 8 ms hai bên (trước nối thẳng → sóng nhảy bậc kêu "tách"). Đo trên 4 video thật: mối "tách" 28/42 → 0/42.
+- Mép cắt đo lại theo TIẾNG THẬT: mép còn tiếng nói (mốc từ của Whisper lệch 50–300 ms) được dời về chỗ lặng gần nhất trong khe hai từ, không lấn từ đang giữ; áp cho cả mép máy tự cắt lẫn mép AI tự ghi (mốc chữ/SFX/camera dời theo để vẫn khớp lời). Mép nằm giữa lời nói liền thì báo AI kèm số đo.
+- Kiểm kỹ thuật sau dựng đo thêm từng mối cắt (còn "tách" không, mép nào còn tiếng nói).
+**Zoom / keyframe — hết giật**
+- Camera dựng bằng nội suy dưới pixel (trước cắt khung theo pixel nguyên → zoom chậm bước 0,36 ↔ 1,3 px/khung xen kẽ). Đo: rung 0,384 → 0,011 px.
+- Keyframe sau tới khi keyframe trước chưa trượt xong thì trượt tiếp từ chỗ đang dừng (trước nhảy một cú); ease `spring`, `step` chạy đúng (trước thành tuyến tính).
+- Cú zoom nhảy lệch mối cắt 1–2 khung được kéo trùng mối cắt (hết "giật đôi"). Chuyển cảnh `zoom` giờ được dựng thật (trước chỉ `flash`).
+**Âm thanh — AI "nghe" bằng ảnh + số**
+- Sau mỗi lần dựng: BẢN ĐỒ NGHE (mức giọng · nhạc · SFX theo thời gian, mối cắt, phách nhạc) + BẢNG ỨNG VIÊN TIẾNG (5 ứng viên mỗi câu tra, sóng + phổ) để AI đổi tiếng bằng id; số đo SFX nổ lúc đang có lời, chỗ SFX dày nhất, nhạc thấp hơn giọng bao nhiêu.
+- Dò phách nhạc → mốc phách theo giây thành phẩm (`dung/phach.json`), mối cắt/SFX cách phách bao xa.
+- Nhạc: chạy trong khoảng `tu/den`, tắt ở chỗ nhấn (`lang`), đổi bài giữa video (`nhac_them`). SFX: cắt `dai`, mờ cuối (luôn có), lọc trầm/bổng, đổi cao độ.
+- Trần tiếng động thành lựa chọn của kênh (`am.sfx.tran_db`, `duoi_dinh_giong_db`); kênh chưa đặt giữ mức an toàn cũ. Tra tiếng/nhạc theo nghĩa né tệp kênh đã dùng ở các video gần đây.
+**Học video mẫu**
+- Video mẫu gắn trong tin nhắn: CHỈ áp cho việc đó, có ô "Mức giống mẫu" (Lấy ý / Sát mẫu / Chỉ tham khảo); máy học đủ hai tầng như tab Học; Style Spec của mẫu áp trước bản sắc kênh cho riêng video đó. Mẫu học ở tab Học vẫn lưu cho hồ sơ.
+- Sau khi dựng: GIỐNG MẪU x% từng mặt (nhịp cắt, mật độ chữ, vị trí, cỡ, kiểu chữ hiện, tốc độ hiện, màu, phóng khung, nháy sáng, tiếng theo chữ) + giống ở đâu / khác ở đâu. AI ghi `y_do.hoc_mau` (luật của mẫu → áp vào đâu → chỗ làm khác và vì sao).
+- AI đọc được camera, tiếng động, ease/hướng đã học và NGỮ PHÁP đầy đủ (trước bị cắt còn 6 công thức × 300 ký tự).
+- **Tai thật cho kho (CLAP):** máy NGHE từng tệp SFX/nhạc và gắn nhãn (whoosh, click, gõ phím, impact, riser, chuông, nhạc lofi…) thay vì đoán từ tên tệp; tra kho theo nghĩa trộn điểm chữ với điểm nghe; AI thấy "nghe: …" cho từng tiếng. Lần đầu sau cập nhật Studio tự tải mô hình (~163 MB) và nghe kho ở chế độ nền, ưu tiên thấp, chỉ khi không dựng (kho ~2.500 tệp ≈ 8–15 phút).
+- Sát mẫu: mẫu thắng gu thưa/ít của kênh (nhịp, mật độ chữ, cách chữ hiện, nháy sáng, tiếng động); MÀU và FONT luôn giữ của kênh, chỉ lấy theo mẫu khi câu lệnh cho phép.
+- Sửa: nhiều keyframe/chuyển cảnh zoom làm lệnh dựng quá dài với Windows (lỗi 206) — bộ lọc dài ghi ra tệp.
+**Điều khoản sử dụng**
+- Nhập mã bản quyền → đọc hết Điều khoản sử dụng, tích ô và bấm "Tôi đồng ý" mới kích hoạt; máy cũ đã kích hoạt cũng phải đồng ý một lần. Máy chủ ghi nhận việc đồng ý (mã, máy, phiên bản điều khoản, giờ).
+
 ## 1.2.21 — 07/11/2026 — MÁY ĐO, AI QUYẾT · DỌN RÁC · CHỈ CPU · HDR · CẬP NHẬT AN TOÀN · GÓI SẠCH
 **Nguyên tắc: máy đo → báo số → AI/khách quyết → máy thực thi + chặn vật lý. Máy không còn gu riêng.**
 - QUYẾT ĐỊNH KÊNH `quyet-dinh.json`: AI viết một lần cho mỗi kênh (tóm tắt báo "KÊNH CHƯA CÓ QUYẾT ĐỊNH" ở việc đầu), góp ý của bạn sửa vào đây.

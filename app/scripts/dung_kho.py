@@ -7,7 +7,8 @@
   Font   : tải từ Google Fonts, giấy phép OFL (miễn phí thương mại, được phát tán lại),
            tự kiểm dấu tiếng Việt bằng cách đọc bảng cmap, thiếu dấu thì loại.
   Còn lại: SFX, nhạc nền, lưới, lớp phủ, LUT — tự tổng hợp bằng thuật toán.
-  Preset : thư viện kiểu chữ / chuyển cảnh / cảnh trám dạng JSON.
+  Preset : thư viện kiểu chữ / chuyển cảnh / cảnh trám dạng JSON — THƯ VIỆN THAM KHẢO khi khách/AI tự chọn, KHÔNG phải mặc định
+           của máy (1.2.23, D-03: giữ tệp theo quyết định của anh 14/11; chỉ do-am-luong.json là số đo vật lý máy dùng).
 
     python3 dung_kho.py [thư-mục-kho] [--nhanh]
 """
@@ -471,7 +472,8 @@ LUT_BO["nhat-mem"] = lut_can_bang(0.1, -0.8, -0.5, 1.4)
 # ================================================================ thư viện preset
 
 def thu_vien_chu():
-    """Công thức kiểu chữ. Rút từ phân tích bộ preset thương mại rồi dựng lại từ đầu."""
+    """Công thức kiểu chữ. Rút từ phân tích bộ preset thương mại rồi dựng lại từ đầu.
+    1.2.23 (D-03): thư viện tham khảo — máy không đọc làm mặc định; màu trong từng mẫu là dữ liệu của mẫu đó, chỉ dùng khi được chọn."""
     mau = {"vang": "#FFD200", "trang": "#FFFFFF", "hong": "#FF4A60", "lam": "#5DA7FF",
            "luc": "#7CFF9E", "cam": "#FF8A3D", "tim": "#B47CFF", "chanh": "#E5FF89"}
     ra = []
@@ -523,8 +525,7 @@ def thu_vien_chuyen_canh():
             ("nhieu-hat", "pixelize", 0.3), ("chieu-sang", "fadegrays", 0.3),
             ("chia-doc", "vertopen", 0.35), ("chia-ngang", "horzopen", 0.35),
             ("cheo", "diagtl", 0.32)]:
-        ra.append({"ten": ten, "xfade": kieu, "giay": giay,
-                   "sfx_goi_y": "vut-01" if giay >= 0.28 else "click-01"})
+        ra.append({"ten": ten, "xfade": kieu, "giay": giay})       # 1.2.23 (D-03): bỏ sfx_goi_y — ghép tiếng với chuyển cảnh là quyết định của AI/kênh
     return ra
 
 
@@ -638,10 +639,90 @@ def co_tieng_viet(duong):
         return None
 
 
-def tai_font(dich):
+def _thieu_dau_fonttools(duong):
+    """1.2.23 (D-02): kiểm lại bằng fontTools khi bảng cmap không thuộc dạng 4/12 → danh sách thiếu | None (không đọc được)"""
+    try:
+        from fontTools.ttLib import TTFont
+    except ImportError:
+        return None
+    try:
+        f = TTFont(duong, lazy=True, fontNumber=0)
+        try:
+            bang = f.getBestCmap() or {}
+        finally:
+            f.close()
+    except Exception:
+        return None
+    return sorted(c for c in VN if c not in bang) if bang else None
+
+
+def kiem_dau(duong):
+    """→ (đủ dấu: bool, lý do khi loại). co_tieng_viet None (không đọc được cmap) = CHƯA KIỂM ĐƯỢC → kiểm lại bằng fontTools;
+    vẫn không đọc được → LOẠI (GIAY-PHEP.md cam kết mọi font trong kho đã kiểm đủ dấu)."""
+    thieu = co_tieng_viet(duong)
+    if thieu is None:
+        thieu = _thieu_dau_fonttools(duong)
+    if thieu is None:
+        return False, "không đọc được bảng cmap — chưa kiểm được dấu"
+    if thieu:
+        return False, "".join(chr(c) for c in thieu)
+    return True, ""
+
+
+def _ho_cua(ten):
+    """tên tệp font → mã họ thư mục Google Fonts (BeVietnamPro-Black.ttf → bevietnampro)"""
+    return "".join(ch for ch in ten.split("-")[0].split("[")[0].split(".")[0].lower() if ch.isalnum())
+
+
+def _goc_kem():
+    """kho tài nguyên đi kèm gói: <skill>/tai-nguyen/fonts (cai_dat chép ra kho khách; dựng lại font không cần mạng)"""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tai-nguyen", "fonts")
+
+
+def _so_font(thu):
+    try:
+        return len([t for t in os.listdir(thu) if t.lower().endswith((".ttf", ".otf"))])
+    except OSError:
+        return 0
+
+
+def tai_font(dich, kem=None):
+    """font OFL đủ dấu vào `dich`. 1.2.23 (D-01): lấy TRƯỚC từ kho đi kèm gói (tai-nguyen/fonts — không cần mạng), chỉ họ nào chưa có
+    mới tải Google Fonts (mất mạng / GitHub giới hạn 60 yêu cầu/giờ không còn ra kho 0 font). Font của bộ kho (đi kèm + họ FONT_DIR)
+    đều qua kiem_dau; font khách tự thêm vào fonts/ không bị đụng. → (giu, loai, hong)"""
+    import shutil
     os.makedirs(dich, exist_ok=True)
     giu, loai, hong = [], [], []
+    kem = _goc_kem() if kem is None else kem
+    ten_kem = set()
+    if kem and os.path.isdir(kem) and os.path.normcase(os.path.abspath(kem)) != os.path.normcase(os.path.abspath(dich)):
+        for ten in sorted(os.listdir(kem)):
+            nguon, ra = os.path.join(kem, ten), os.path.join(dich, ten)
+            if not os.path.isfile(nguon):
+                continue
+            ten_kem.add(ten)
+            try:
+                if not (os.path.exists(ra) and os.path.getsize(ra) == os.path.getsize(nguon)):
+                    shutil.copy2(nguon, ra)
+            except OSError as e:
+                hong.append((ten, f"chép từ kho đi kèm lỗi: {e}"))
+    da_co = set()
+    for ten in sorted(os.listdir(dich)):                       # font của bộ kho đã có (đi kèm / lần trước) → kiểm dấu, giữ hoặc loại
+        if not ten.lower().endswith((".ttf", ".otf")) or not (ten in ten_kem or _ho_cua(ten) in FONT_DIR):
+            continue
+        ra = os.path.join(dich, ten)
+        du, ly_do = kiem_dau(ra)
+        if du:
+            giu.append(ten); da_co.add(_ho_cua(ten))
+        else:
+            try:
+                os.remove(ra)
+            except OSError as e:
+                hong.append((ten, f"không xoá được font thiếu dấu: {e}"))
+            loai.append((ten, ly_do))
     for tm in FONT_DIR:
+        if tm in da_co:
+            continue
         ds = liet_ke(tm)
         if not ds:
             hong.append((tm, "không liệt kê được thư mục")); continue
@@ -657,15 +738,18 @@ def tai_font(dich):
                 d = tai_ve(f"{GOC}/{tm}/{urllib.parse.quote(ten)}")
                 if not d or len(d) < 20000 or d[:4] not in (b"\x00\x01\x00\x00", b"true", b"OTTO"):
                     hong.append((ten, "tải hỏng")); continue
-                open(ra, "wb").write(d)
-            thieu = co_tieng_viet(ra)
-            if thieu:
+                tam = ra + ".tai.tmp"                          # ghi tạm rồi đổi tên: mất mạng / tắt máy giữa chừng không để lại font cụt
+                with open(tam, "wb") as f:
+                    f.write(d)
+                os.replace(tam, ra)
+            du, ly_do = kiem_dau(ra)                           # 1.2.23 (D-02): None (chưa kiểm được) không còn bị coi là đủ dấu
+            if not du:
                 os.remove(ra)
-                loai.append((os.path.basename(ra), "".join(chr(c) for c in thieu)))
+                loai.append((os.path.basename(ra), ly_do))
             else:
                 giu.append(os.path.basename(ra))
         gp = os.path.join(dich, f"OFL-{tm}.txt")
-        if not os.path.exists(gp):
+        if not os.path.exists(gp) and any(_ho_cua(g) == tm for g in giu):
             d = tai_ve(f"{GOC}/{tm}/OFL.txt")
             if d:
                 open(gp, "wb").write(d)
@@ -682,7 +766,7 @@ def main():
     print(f"Dựng kho sạch bản quyền: {kho}")
     print(f"Chế độ: {'nhanh (ít biến thể)' if NHANH else 'đầy đủ'}\n")
 
-    print("[1/6] Font OFL — tải rồi tự kiểm dấu tiếng Việt…")
+    print("[1/6] Font OFL — lấy từ kho đi kèm gói, thiếu họ nào mới tải; tự kiểm dấu tiếng Việt…")
     giu, loai, hong = tai_font(os.path.join(kho, "fonts"))
     print(f"      giữ {len(giu)} font đủ dấu")
     if loai:
@@ -790,7 +874,6 @@ def main():
         "Chép thêm font/nhạc/SFX của bạn vào đúng thư mục. **Tự kiểm giấy phép** trước\n"
         "khi dùng cho video kiếm tiền, và đừng phát tán lại hàng có bản quyền của người khác.\n")
 
-    print("\nXong.")
     tong = 0
     for t in ("fonts", "sfx", "music", "grids", "overlays", "luts", "presets"):
         d = os.path.join(kho, t)
@@ -798,6 +881,32 @@ def main():
         tong += n
         print(f"  {t:10} {n:4} file")
     print(f"  {'TỔNG':10} {tong:4} file")
+    if not kiem_font_cuoi(kho, hong):
+        sys.exit(3)
+    print("\nXong.")
+
+
+def kiem_font_cuoi(kho, hong=()):
+    """1.2.23 (D-01): kho KHÔNG có font nào → không được báo xong (cai_dat chỉ kiểm có thư mục fonts/ → tưởng xong, không bao giờ
+    dựng lại). Gỡ fonts/ rỗng (chỉ còn tệp giấy phép / tệp tải dở) để lần chạy cai_dat sau dựng lại, in lý do. → True khi có font"""
+    thu_font = os.path.join(kho, "fonts")
+    if _so_font(thu_font) > 0:
+        return True
+    for t in (os.listdir(thu_font) if os.path.isdir(thu_font) else []):
+        if (t.startswith("OFL-") and t.endswith(".txt")) or t.endswith(".tai.tmp"):
+            try:
+                os.remove(os.path.join(thu_font, t))
+            except OSError as e:
+                print(f"  ! không xoá được {t}: {e}")
+    if os.path.isdir(thu_font):
+        try:
+            os.rmdir(thu_font)
+        except OSError as e:
+            print(f"  ! không gỡ được thư mục fonts/ rỗng ({e}) — xoá tay rồi chạy lại")
+    ly_do = "; ".join(f"{t}: {m}" for t, m in list(hong)[:3]) or "không có font nào đủ dấu"
+    print(f"\nCHƯA XONG: kho KHÔNG có font nào (kho đi kèm gói thiếu và tải Google Fonts lỗi — mất mạng hoặc GitHub giới hạn "
+          f"60 yêu cầu/giờ). Chi tiết: {ly_do}. Có mạng lại thì chạy lại: python scripts/dung_kho.py \"{kho}\"")
+    return False
 
 
 if __name__ == "__main__":

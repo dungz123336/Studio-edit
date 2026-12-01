@@ -138,6 +138,17 @@ class SelectedRuntime(unittest.TestCase):
         with patch.object(opener.subprocess, "run", side_effect=AssertionError("must not alter shortcuts")):
             self.assertEqual(opener.doi_loi_tat_cu(), 0)
 
+    def test_new_shortcut_uses_external_launcher_and_never_probes_legacy_environment(self):
+        opener = load("selected_runtime_shortcut", "app/studio/mo.py")
+        opener.HERE = str(self.app / "studio")
+        start = self.root / "start.bat"
+        start.write_text("external launcher", encoding="utf-8")
+        with patch.object(opener, "_vbs_chay_duoc", side_effect=AssertionError("must not select legacy VBS launcher")):
+            self.assertEqual(opener._lenh_loi_tat_win(), (str(start), ""))
+            start.unlink()
+            with self.assertRaisesRegex(RuntimeError, "start.bat"):
+                opener._lenh_loi_tat_win()
+
     def test_v2_cli_does_not_reexecute_existing_legacy_python(self):
         legacy_python = self.legacy.parent / "Scripts" / "python.exe"
         legacy_python.parent.mkdir(parents=True)

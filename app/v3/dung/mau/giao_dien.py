@@ -6,12 +6,14 @@ Kích thước theo hộp (u = cạnh hộp / thang thiết kế × ti_le_chu); 
 import math
 import skia
 from dung.mau import dang_ky
+from dung.mau.canh import dang_ky_nhom, doc_so
 from dung.mau.canh import (kep, e_out, e_io, e_back, tien, lich, muc, so_vn, tron, voi_alpha, sk, chu_tren,
                            bang_mau, anh_chu, vua, kich, dat, p_to, p_net, rr, hop, bong, the_noi, duong_gap,
-                           be_mat, ra, ve_nen, anh, ve_anh_phu, SAMP_LIN)
+                           be_mat, ra, ve_nen, anh, ve_anh_phu, SAMP_LIN, bong_the, don_vi_goc)
 
 THAM_SO_CHUNG = {
-    "tong_mau": "toi | sang | kinh — tông giao diện (toi)", "mau": "màu nhấn (vai nhan|nhan2|sang|toi hoặc #hex)", "mau2": "màu nhấn phụ",
+    "tong_mau": "toi | sang | kinh — tông giao diện, BẮT BUỘC (máy không tự chọn)",
+    "bong_the": "bóng tấm/khung: số 0..1 (độ đậm trên hình bóng của kênh the.bong) | {x,y,mo,mau} | list | 0 = không (bỏ trống = theo kênh)", "mau": "màu nhấn (vai nhan|nhan2|sang|toi hoặc #hex)", "mau2": "màu nhấn phụ",
     "font": "vai/id font giao diện (than; đậm dùng nhan)", "ti_le_chu": "nhân cỡ chữ/khối (1.0)",
     "mau_cham": "3 màu chấm cửa sổ [vai|#hex ×3] (mặc định [nhan, nhan2, phụ của tông])", "mau_online": "màu chấm 'đang hoạt động' (vai|#hex, mặc định nhan)",
 }
@@ -25,10 +27,14 @@ def _cham_cua_so(c, p, B):
     return [B["nhan"], B["nhan2"], B["phu"]]
 
 
+XEM_TRUOC_CHUNG = {"tong_mau": "toi"}         # CHỈ cho ảnh xem trước bảng mẫu (bang.tham_so_xem_truoc) — không in cho AI, không áp vào video
+
+
 def _the(**kw):
     ts = dict(THAM_SO_CHUNG); ts.update(kw.pop("tham_so", {}))
-    md = {"tong_mau": "toi", "ti_le_chu": 1.0}; md.update(kw.pop("mac_dinh", {}))
-    return dict(nhom="giao_dien", tham_so=ts, mac_dinh=md, **kw)
+    md = {"ti_le_chu": 1.0}; md.update(kw.pop("mac_dinh", {}))      # H-06 (đợt 2): bỏ tong_mau "toi" mặc định — thiếu → thieu_truong (bang_mau)
+    xt = dict(XEM_TRUOC_CHUNG); xt.update(kw.pop("xem_truoc", {}))
+    return dict(nhom="giao_dien", tham_so=ts, mac_dinh=md, xem_truoc=xt, **kw)
 
 
 def _rr_goc(x0, y0, x1, y1, r_tl, r_tr, r_br, r_bl):
@@ -57,7 +63,7 @@ def _cao_hoi_thoai(c, p, B, rong_vung, u, avatar_ai):
     h = 0.0
     for x in (p.get("dong") or [])[:10]:
         d = muc(x, ("ai", "chu", "t"))
-        h += kich(anh_chu(c, str(d.get("chu") or " "), co, "#ffffff", vai=font, dam=500, rong=rong))[1] + 2 * 16 * u + 14 * u
+        h += kich(anh_chu(c, str(d.get("chu") or " "), co, B["chu"], vai=font, dam=500, rong=rong))[1] + 2 * 16 * u + 14 * u
     return h + 10 * u
 
 
@@ -72,7 +78,7 @@ def _hoi_thoai(cv, c, p, B, t, dur, x0, y0, x1, y1, u, go_chu, avatar_ai):
     pad_x, pad_y = 24 * u, 16 * u
     av = 46 * u if avatar_ai else 0
     rong = (x1 - x0) * 0.74 - 2 * pad_x - av
-    m_trai, c_trai = (B["the2"], B["chu"]) if B["tong"] != "sang" else (tron("#ffffff", B["toi"], 0.07), B["chu"])
+    m_trai, c_trai = B["the2"], B["chu"]                   # 1.2.23 (H-11): mọi tông lấy từ bảng màu (hết "#ffffff" pha riêng cho tông sáng)
     m_phai, c_phai = B["nhan"], B["tren_nhan"]
     bb = []
     for i, d in enumerate(ds):
@@ -115,7 +121,7 @@ def _hoi_thoai(cv, c, p, B, t, dur, x0, y0, x1, y1, u, go_chu, avatar_ai):
                     cv.drawCircle(ax, ay, av / 2 - 4 * u, p_to(B["nhan2"], k))
                     nhan_ai = p.get("nhan_ai")                       # 1.2.21: chữ trong avatar là tham số (bắt buộc với mẫu chat AI) — hết "AI" hàn chết
                     if nhan_ai is None:
-                        raise c.thieu("lop.noi_dung.tham_so.nhan_ai", "chữ trong avatar trợ lý (vd \"AI\"; \"\" = không chữ)")
+                        raise c.thieu("lop.noi_dung.tham_so.nhan_ai", "chữ trong avatar trợ lý (chuỗi, theo ngôn ngữ video; \"\" = không chữ)")
                     if str(nhan_ai):
                         dat(cv, anh_chu(c, str(nhan_ai), av * 0.34, B["tren_nhan2"], vai="nhan"), ax, ay, "mc", k)
             s = 0.9 + 0.1 * k
@@ -141,18 +147,18 @@ def _hoi_thoai(cv, c, p, B, t, dur, x0, y0, x1, y1, u, go_chu, avatar_ai):
 
 
 # ---------------------------------------------------------------- khung chat AI
-@dang_ky(**_the(
+@dang_ky_nhom(**_the(
     id="mau.khung-chat-ai", ten="Khung chat với trợ lý AI",
     mo_ta="Dựng lại cảnh nhắn với trợ lý AI: cửa sổ app, câu hỏi bật lên, AI 'đang soạn…' rồi gõ câu trả lời từng chữ, tự cuộn.",
     hop_nghia=["hỏi AI", "chatgpt", "nhắn tin", "trợ lý ảo", "prompt", "câu lệnh", "hỏi máy"],
-    tham_so={"dong": "list [ai|toi, chữ, giây?] (≤ 10) — toi = bên phải", "ten_app": "tên trên thanh cửa sổ (Trợ lý AI)",
+    tham_so={"dong": "list [ai|toi, chữ, giây?] (≤ 10) — toi = bên phải", "ten_app": "tên trên thanh cửa sổ (chuỗi, theo ngôn ngữ video; bỏ trống = không chữ)",
              "nhip": "giây giữa 2 tin khi không ghi giây (1.0)", "bat_dau": "giây tin đầu (0.3)", "soan": "giây 'đang soạn' trước tin AI (0.55)",
-             "toc_go": "ký tự/giây AI gõ (45)", "co_chu": "nhân cỡ chữ tin (1.0)", "o_nhap": "chữ mờ ô nhập (Nhắn cho trợ lý…)",
-             "nhan_ai": "chữ trong avatar trợ lý (vd \"AI\"; \"\" = không) — BẮT BUỘC", "kieu_nen": "trong | noi | toan — nền dưới cửa sổ (trong)"},
-    mac_dinh={"ten_app": "Trợ lý AI", "nhip": 1.0, "bat_dau": 0.3, "soan": 0.55, "toc_go": 45, "o_nhap": "Nhắn cho trợ lý…", "kieu_nen": "trong"},
-    hop={"anchor": "mc", "x": 0.5, "y": 0.45, "w": 0.9, "h": 0.46}, dong=True, sfx_goi_y=["gõ phím", "pop tin nhắn", "ting nhẹ"],
-    vi_du={"dong": [["toi", "Viết giúp mình 3 tiêu đề video bán áo khoác"], ["ai", "1. Áo khoác mặc cả mùa đông không lo lạnh\n2. Mặc lên là ấm, nhìn là mê"]],
-           "nhip": 0.9, "toc_go": 60, "nhan_ai": "AI"}))
+             "toc_go": "ký tự/giây AI gõ (45)", "co_chu": "nhân cỡ chữ tin (1.0)", "o_nhap": "chữ mờ ô nhập (chuỗi, theo ngôn ngữ video; bỏ trống = không chữ)",
+             "nhan_ai": "chữ trong avatar trợ lý (chuỗi, theo ngôn ngữ video; \"\" = không chữ) — BẮT BUỘC", "kieu_nen": "trong | noi | toan — nền dưới cửa sổ (trong)"},
+    mac_dinh={"nhip": 1.0, "bat_dau": 0.3, "soan": 0.55, "toc_go": 45, "kieu_nen": "trong"},     # 1.2.23 (H-12): hết "Trợ lý AI"/"Nhắn cho trợ lý…" hàn
+    hop={"anchor": "mc"}, dong=True,
+    vi_du={"dong": [["toi", "Câu hỏi mẫu"], ["ai", "Trả lời mẫu dòng 1\nTrả lời mẫu dòng 2"]], "nhan_ai": "<chữ avatar>"},
+    xem_truoc={"nhan_ai": "A"}))          # H-12 (đợt 2): chữ giao diện thật chỉ là chỗ giữ trong vi_du; ảnh xem trước dùng nhãn trung tính
 def khung_chat_ai(t, dur, W, H, c, p):
     surf, cv = be_mat(W, H)
     B = bang_mau(c, p)
@@ -185,18 +191,21 @@ def khung_chat_ai(t, dur, W, H, c, p):
 
 
 # ---------------------------------------------------------------- tin nhắn 2 chiều
-@dang_ky(**_the(
+@dang_ky_nhom(**_the(
     id="mau.tin-nhan", ten="Tin nhắn 2 chiều (điện thoại)",
-    mo_ta="Cuộc nhắn tin khách ↔ shop: đầu trang tên + 'đang hoạt động', bong bóng hai bên nối nhau, '…' trước tin bên kia, 'Đã xem'.",
+    mo_ta="Cuộc nhắn tin hai bên: đầu trang tên + dòng trạng thái (ten, trang_thai), bong bóng hai bên nối nhau, '…' trước tin bên kia, dòng chữ dưới tin cuối (da_xem).",
     hop_nghia=["tin nhắn", "khách nhắn", "inbox", "nhắn tin", "hội thoại", "khách hỏi", "chốt đơn"],
-    tham_so={"dong": "list [ho|toi, chữ, giây?] (≤ 10) — toi = bên phải", "ten": "tên người bên kia", "trang_thai": "dòng dưới tên (Đang hoạt động)",
+    tham_so={"dong": "list [ho|toi, chữ, giây?] (≤ 10) — toi = bên phải",
+             "ten": "tên người bên kia trên đầu trang (chuỗi; \"\" = để trống) — BẮT BUỘC khi khung=true",
+             "trang_thai": "dòng dưới tên (chuỗi, theo ngôn ngữ video; bỏ trống = không dòng)",
+             "o_nhap": "chữ mờ ô nhập cuối khung (chuỗi; bỏ trống = không chữ)",
              "anh": "ảnh đại diện (id kho/đường dẫn; tuỳ)", "khung": "có khung điện thoại + đầu trang true/false (true)",
              "nhip": "giây giữa 2 tin (0.9)", "bat_dau": "giây tin đầu (0.3)", "soan": "giây '…' trước tin bên kia (0.5)",
-             "da_xem": "chữ dưới tin cuối của mình (chuỗi AI ghi, vd \"Đã xem\"; \"\" = bỏ) — BẮT BUỘC", "co_chu": "nhân cỡ chữ tin (1.0)"},
-    mac_dinh={"ten": "Khách hàng", "trang_thai": "Đang hoạt động", "khung": True, "nhip": 0.9, "bat_dau": 0.3, "soan": 0.5},
-    hop={"anchor": "mc", "x": 0.5, "y": 0.45, "w": 0.86, "h": 0.48}, dong=True, sfx_goi_y=["pop tin nhắn", "ting nhẹ", "gõ phím"],
-    vi_du={"ten": "Chị Lan", "dong": [["ho", "Shop ơi váy này còn size M không?"], ["toi", "Dạ còn ạ, chị lấy màu nào ạ?"],
-           ["ho", "Màu kem nha, ship luôn giúp chị"], ["toi", "Dạ em lên đơn ngay ạ"]], "nhip": 0.55, "soan": 0.3, "da_xem": "Đã xem"}))
+             "da_xem": "chữ dưới tin cuối của mình (chuỗi, theo ngôn ngữ video; \"\" = không dòng) — BẮT BUỘC", "co_chu": "nhân cỡ chữ tin (1.0)"},
+    mac_dinh={"khung": True, "nhip": 0.9, "bat_dau": 0.3, "soan": 0.5},     # 1.2.23 (H-12): hết "Khách hàng"/"Đang hoạt động" hàn
+    hop={"anchor": "mc"}, dong=True,
+    vi_du={"ten": "Người A", "dong": [["ho", "Tin nhắn 1"], ["toi", "Tin nhắn 2"], ["ho", "Tin nhắn 3"], ["toi", "Tin nhắn 4"]], "da_xem": "<chữ dưới tin cuối>"},
+    xem_truoc={"da_xem": "Nhãn"}))
 def tin_nhan(t, dur, W, H, c, p):
     surf, cv = be_mat(W, H)
     B = bang_mau(c, p)
@@ -211,6 +220,8 @@ def tin_nhan(t, dur, W, H, c, p):
     if not p.get("khung", True):
         _hoi_thoai(cv, c, p, B, t, dur, x0, y0, x1, y1, u, False, False)
         return ra(surf)
+    if p.get("ten") is None:                                  # 1.2.23 (H-12): tên đầu trang là tham số AI ghi (hết "Khách hàng" hàn)
+        raise c.thieu("lop.noi_dung.tham_so.ten", "tên người bên kia trên đầu trang (chuỗi; \"\" = để trống)")
     the_noi(cv, B, x0, y0, x1, y1, 44 * u, u)
     cv.drawLine(x0, y0 + th, x1, y0 + th, p_net(B["vien"], max(1, 2 * u), 1, False))
     cy = y0 + th / 2
@@ -224,15 +235,18 @@ def tin_nhan(t, dur, W, H, c, p):
         pg = p_to(B["nhan2"])
         pg.setShader(skia.GradientShader.MakeLinear([skia.Point(ax - ra_, cy - ra_), skia.Point(ax + ra_, cy + ra_)], [sk(B["nhan2"]), sk(B["nhan"])]))
         cv.drawCircle(ax, cy, ra_, pg)
-        ten = str(p.get("ten") or "?").strip()
-        dat(cv, anh_chu(c, (ten.split()[-1][:1] if ten else "?").upper(), ra_ * 0.95, "#ffffff", vai="nhan"), ax, cy, "mc")
+        ten = str(p.get("ten") or "").strip()
+        if ten:                                               # 1.2.23 (H-11): chữ cái avatar = màu đọc rõ trên dải nhan2→nhan (hết "#ffffff")
+            dat(cv, anh_chu(c, ten.split()[-1][:1].upper(), ra_ * 0.95, chu_tren(tron(B["nhan2"], B["nhan"], 0.5), B["toi"], B["sang"]),
+                            vai="nhan"), ax, cy, "mc")
     cv.drawCircle(ax + ra_ * 0.72, cy + ra_ * 0.72, 9 * u, p_to(B["the"]))
     cv.drawCircle(ax + ra_ * 0.72, cy + ra_ * 0.72, 6.5 * u, p_to(c.mau(p.get("mau_online") or "nhan")))   # 1.2.21: chấm online = tham số (hết #2BD46B)
     b = dat(cv, anh_chu(c, str(p.get("ten") or ""), 32 * u, B["chu"], vai="nhan"), ax + ra_ + 20 * u, cy - 2 * u, "bl")
     if p.get("trang_thai"):
         dat(cv, anh_chu(c, str(p.get("trang_thai")), 24 * u, B["phu"], vai=p.get("font") or "than"), b[0], cy + 4 * u, "tl")
     hop(cv, x0 + 24 * u, y1 - nh - 18 * u, x1 - 24 * u, y1 - 18 * u, nh / 2, B["the2"])
-    dat(cv, anh_chu(c, "Aa", 28 * u, B["mo"], vai=p.get("font") or "than"), x0 + 56 * u, y1 - 18 * u - nh / 2, "ml")
+    if p.get("o_nhap"):                                       # 1.2.23 (H-12): chữ mờ ô nhập là tham số (hết "Aa" hàn)
+        dat(cv, anh_chu(c, str(p.get("o_nhap")), 28 * u, B["mo"], vai=p.get("font") or "than"), x0 + 56 * u, y1 - 18 * u - nh / 2, "ml")
     cv.drawCircle(x1 - 24 * u - nh / 2, y1 - 18 * u - nh / 2, nh * 0.3, p_to(B["nhan"]))
     _hoi_thoai(cv, c, p, B, t, dur, x0 + 26 * u, y0 + th + 20 * u, x1 - 26 * u, y1 - nh - 32 * u, u, False, False)
     return ra(surf)
@@ -244,16 +258,16 @@ def _kinh_lup(cv, x, y, s, mau, w):
     cv.drawLine(x + s * 0.12, y + s * 0.12, x + s * 0.4, y + s * 0.4, p_net(mau, w))
 
 
-@dang_ky(**_the(
+@dang_ky_nhom(**_the(
     id="mau.o-tim-kiem", ten="Ô tìm kiếm gõ chữ + gợi ý",
     mo_ta="Dựng lại thao tác tìm kiếm: ô tìm kiếm tự gõ từ khoá, gõ xong thả danh sách gợi ý, dòng đầu sáng lên như sắp bấm.",
     hop_nghia=["tìm kiếm", "search", "gõ từ khoá", "tra google", "từ khoá", "người ta tìm"],
-    tham_so={"tu_khoa": "chữ được gõ", "goi_y": "list dòng gợi ý (≤ 5; tuỳ)", "o_trong": "chữ mờ khi ô trống (Tìm kiếm)",
+    tham_so={"tu_khoa": "chữ được gõ", "goi_y": "list dòng gợi ý (≤ 5; tuỳ)",
+             "o_trong": "chữ mờ khi ô trống (chuỗi, theo ngôn ngữ video; bỏ trống = không chữ)",
              "bat_dau": "giây bắt đầu gõ (0.3)", "toc_go": "ký tự/giây (12)", "chon": "chỉ số gợi ý sáng lên (0; -1 = không)"},
-    mac_dinh={"o_trong": "Tìm kiếm", "bat_dau": 0.3, "toc_go": 12, "chon": 0},
-    hop={"anchor": "mc", "x": 0.5, "y": 0.36, "w": 0.9, "h": 0.32}, dong=True, sfx_goi_y=["gõ phím", "click", "whoosh nhẹ"],
-    vi_du={"tu_khoa": "cách quay video bán hàng", "goi_y": ["cách quay video bán hàng bằng điện thoại", "cách quay video bán hàng tiktok",
-                                                       "cách quay video bán hàng không lộ mặt"], "toc_go": 16}))
+    mac_dinh={"bat_dau": 0.3, "toc_go": 12, "chon": 0},       # 1.2.23 (H-12): hết "Tìm kiếm" hàn
+    hop={"anchor": "mc"}, dong=True,
+    vi_du={"tu_khoa": "từ khoá", "goi_y": ["từ khoá gợi ý 1", "từ khoá gợi ý 2", "từ khoá gợi ý 3"]}))
 def o_tim_kiem(t, dur, W, H, c, p):
     surf, cv = be_mat(W, H)
     B = bang_mau(c, p)
@@ -272,22 +286,22 @@ def o_tim_kiem(t, dur, W, H, c, p):
     hg = (len(gy) * dong_h + 24 * u) * kg
     y0 = (H - (oh + (len(gy) * dong_h + 24 * u if gy else 0))) / 2
     y0 = max(m, y0)
-    nen, chu = ("#ffffff", B["toi"]) if B["tong"] != "kinh" else (voi_alpha("#ffffff", 0.18), B["sang"])
-    if B["tong"] == "sang":
-        nen = "#ffffff"
+    nen, chu = B["the"], B["chu"]                          # 1.2.23 (H-11): ô theo bảng màu + tong_mau (hết ô "#ffffff" hàn)
     r = oh / 2
-    bong(cv, x0, y0, x1, y0 + oh + hg, r if hg < 2 else 34 * u, 40 * u, 0.45, dy=12 * u)
+    bong_the(cv, B, x0, y0, x1, y0 + oh + hg, r if hg < 2 else 34 * u, don_vi_goc(c))  # H-06 (đợt 2): bóng theo kênh/tham số (bong_the), không còn độ đậm/mờ hàn
     cv.drawRRect(rr(x0, y0, x1, y0 + oh + hg, r if hg < r else 34 * u), p_to(nen))
     if kg <= 0:
         cv.drawRRect(rr(x0 + 1.5 * u, y0 + 1.5 * u, x1 - 1.5 * u, y0 + oh - 1.5 * u, r), p_net(B["nhan"], 3 * u, 1, False))
     _kinh_lup(cv, x0 + 56 * u, y0 + oh / 2, 46 * u, tron(chu, nen, 0.35), 5 * u)
     rong = x1 - x0 - 200 * u
-    co = vua(c, tk or str(p.get("o_trong")), 40 * u, rong, 1, 1, co_min=24 * u, vai=font)
+    o_trong = str(p.get("o_trong") or "")
+    co = vua(c, tk or o_trong or " ", 40 * u, rong, 1, 1, co_min=24 * u, vai=font)
     if n:
         bb = dat(cv, anh_chu(c, tk[:n], co, chu, vai=font, dam=500), x0 + 96 * u, y0 + oh / 2, "ml")
         xc = bb[2] + 4 * u
     else:
-        dat(cv, anh_chu(c, str(p.get("o_trong") or ""), co, tron(chu, nen, 0.55), vai=font), x0 + 96 * u, y0 + oh / 2, "ml")
+        if o_trong:
+            dat(cv, anh_chu(c, o_trong, co, tron(chu, nen, 0.55), vai=font), x0 + 96 * u, y0 + oh / 2, "ml")
         xc = x0 + 94 * u
     if (n < len(tk) or int(t * 2.2) % 2 == 0) and kg < 1:
         cv.drawRect(skia.Rect.MakeLTRB(xc, y0 + oh / 2 - co * 0.6, xc + max(2, 3 * u), y0 + oh / 2 + co * 0.6), p_to(B["nhan"]))
@@ -335,18 +349,46 @@ def _path_tro(x, y, s, kieu):
     return pa
 
 
-@dang_ky(**_the(
+def _diem_tro(c, v):
+    """diem của mau.con-tro → [(giây, x, y, bấm)] đã sắp: phần tử [t, x, y, "bam"?] | {t, x, y, bam: bool} — số đọc qua doc_so;
+    phần tử hỏng bỏ + MỘT may_sua; diem không phải list → thieu_truong có đường (H-14 đợt 2: trước float(d[0]) nổ TypeError/KeyError)."""
+    if v is None:
+        return []
+    if not isinstance(v, (list, tuple)):
+        raise c.thieu("lop.noi_dung.tham_so.diem", "list điểm [giây, x 0..1, y 0..1, \"bam\"?] hoặc {t, x, y, bam}")
+    ra, hong = [], 0
+    for d in v:
+        if isinstance(d, dict):
+            vals, bam = [d.get("t"), d.get("x"), d.get("y")], d.get("bam") in (True, "bam", "true", 1, "có")
+        elif isinstance(d, (list, tuple)) and len(d) >= 3:
+            vals, bam = list(d[:3]), "bam" in [str(x) for x in d[3:]]
+        else:
+            hong += 1
+            continue
+        so_ = [doc_so(x)[0] for x in vals]
+        if any(x is None for x in so_):
+            hong += 1
+            continue
+        ra.append((max(0.0, so_[0]), so_[1], so_[2], bam))
+    if hong:
+        c.ghi_may_sua({"sua": "tham_so_mau", "mo_ta": "mau.con-tro: bỏ %d điểm diem không đọc được (cần [giây, x, y, \"bam\"?] hoặc {t, x, y, bam})" % hong})
+    return sorted(ra)
+
+
+@dang_ky_nhom(**_the(
     id="mau.con-tro", ten="Con trỏ bay tới và bấm",
     mo_ta="Chỉ cách làm: con trỏ (mũi tên / bàn tay) bay qua các điểm trên màn hình rồi bấm — gợn tròn lan ra chỗ bấm.",
     hop_nghia=["bấm vào", "nhấn nút", "click", "link bio", "chọn", "hướng dẫn thao tác"],
     tham_so={"diem": "list [giây, x 0..1, y 0..1, \"bam\"?] — toạ độ trong hộp (mặc định hộp = cả khung)", "kieu": "mui_ten | tay (mui_ten)",
-             "co": "cỡ con trỏ, phần cạnh ngắn hộp (0.065)", "mau": "màu gợn bấm (vai/#hex; mặc định sang)"},
+             "co": "cỡ con trỏ, phần cạnh ngắn hộp (0.065)", "mau": "màu gợn bấm (vai/#hex; mặc định sang)",
+             "mau_tro": "màu thân con trỏ (vai/#hex; bỏ trống = vai sang)", "mau_vien": "màu viền + bóng con trỏ (vai/#hex; bỏ trống = vai toi)"},
     mac_dinh={"kieu": "mui_ten", "co": 0.065},
-    toan_khung=True, dong=True, sfx_goi_y=["click chuột", "tap", "pop nhẹ"],
-    vi_du={"diem": [[0.2, 0.3, 0.75], [1.2, 0.62, 0.55, "bam"], [2.2, 0.5, 0.7, "bam"]], "kieu": "tay"}))
+    toan_khung=True, dong=True,
+    vi_du={"diem": [[0.2, 0.3, 0.75], [1.2, 0.62, 0.55, "bam"], [2.2, 0.5, 0.7, "bam"]]}))
 def con_tro(t, dur, W, H, c, p):
+    """H-14 (đợt 2): diem nhận [t, x, y, "bam"?] hoặc {t, x, y, bam} (số viết chuỗi "1,2" cũng đọc được); điểm hỏng bỏ + may_sua"""
     surf, cv = be_mat(W, H)
-    ds = sorted([(float(d[0]), float(d[1]), float(d[2]), "bam" in [str(x) for x in d[3:]]) for d in (p.get("diem") or []) if len(d) >= 3])
+    ds = _diem_tro(c, p.get("diem"))
     if not ds:
         return ra(surf)
     s = float(p.get("co", 0.065)) * min(W, H)
@@ -375,12 +417,14 @@ def con_tro(t, dur, W, H, c, p):
     px, py = x * W, y * H
     ox = -s * 0.38 if kieu == "tay" else 0
     pa = _path_tro(px + ox, py, s * sc, kieu)
+    m_than = c.mau(p.get("mau_tro") or "sang")             # 1.2.23 (H-11): thân/viền/bóng con trỏ = tham số hoặc vai màu video (hết trắng/#111111 hàn)
+    m_vien = c.mau(p.get("mau_vien") or "toi")
     cv.save(); cv.translate(2, s * 0.06)
     for i in range(3):
-        cv.save(); cv.translate(0, i * 1.0); cv.drawPath(pa, p_to("#000000", 0.08)); cv.restore()
+        cv.save(); cv.translate(0, i * 1.0); cv.drawPath(pa, p_to(m_vien, 0.08)); cv.restore()
     cv.restore()
-    cv.drawPath(pa, p_to("#ffffff"))
-    pv = p_net("#111111", max(1.5, s * 0.045), 1, False); pv.setStrokeJoin(skia.Paint.kRound_Join)
+    cv.drawPath(pa, p_to(m_than))
+    pv = p_net(m_vien, max(1.5, s * 0.045), 1, False); pv.setStrokeJoin(skia.Paint.kRound_Join)
     cv.drawPath(pa, pv)
     xs_, ys_ = [px - s, px + s * 1.4], [py - s * 0.2, py + s * 1.4]
     for ti, xb, yb, bam in ds:
@@ -390,18 +434,22 @@ def con_tro(t, dur, W, H, c, p):
 
 
 # ---------------------------------------------------------------- trang cá nhân
-@dang_ky(**_the(
+@dang_ky_nhom(**_the(
     id="mau.trang-ca-nhan", ten="Trang cá nhân mạng xã hội (giả lập)",
-    mo_ta="CTA 'ghé trang của tôi': thẻ trang cá nhân (ảnh đại diện, số liệu, bio, link, nút) — nút Theo dõi tự bấm đổi trạng thái.",
+    mo_ta="CTA 'ghé trang của tôi': thẻ trang cá nhân (ảnh đại diện, số liệu, bio, link, nút) — nút chính tự bấm đổi chữ (nut → nut_da lúc bam).",
     hop_nghia=["theo dõi", "follow", "trang cá nhân", "link bio", "ghé kênh", "kênh của tôi"],
     tham_so={"ten": "@tên trang", "ten_that": "tên hiển thị", "so": "[bài, người theo dõi, đang theo dõi] (chuỗi — số THẬT)",
-             "nhan_so": "3 chữ dưới số (bài viết, người theo dõi, đang theo dõi)", "bio": "list dòng bio (≤ 4)", "link": "dòng link (tuỳ)",
-             "anh": "ảnh đại diện (id kho / đường dẫn; tuỳ)", "nut": "chữ nút chính (Theo dõi)", "nut_da": "chữ nút sau khi bấm (Đang theo dõi)",
-             "nut2": "chữ nút phụ bên cạnh (vd \"Nhắn tin\"; \"\" = trống) — BẮT BUỘC", "bam": "giây nút tự bấm (tuỳ; bỏ trống = không bấm)"},
-    mac_dinh={"nut": "Theo dõi", "nut_da": "Đang theo dõi", "nhan_so": ["bài viết", "người theo dõi", "đang theo dõi"]},
-    hop={"anchor": "mc", "x": 0.5, "y": 0.62, "w": 0.8, "h": 0.3}, dong=True, sfx_goi_y=["click", "pop nhẹ", "ting"],
-    vi_du={"ten": "@studio.dung.video", "ten_that": "Studio Dựng Video", "so": ["128", "45,2K", "36"],
-           "bio": ["Dựng video bán hàng trong 10 phút", "Mẹo quay – dựng mỗi ngày"], "link": "studiodungvideo.vn", "bam": 1.6, "nut2": "Nhắn tin"}))
+             "nhan_so": "list 3 chữ dưới 3 số (chuỗi, theo ngôn ngữ video) — BẮT BUỘC khi có so", "bio": "list dòng bio (≤ 4)", "link": "dòng link (tuỳ)",
+             "anh": "ảnh đại diện (id kho / đường dẫn; tuỳ)", "nut": "chữ nút chính (chuỗi) — BẮT BUỘC",
+             "nut_da": "chữ nút sau khi bấm (chuỗi) — BẮT BUỘC khi có bam",
+             "nut2": "chữ nút phụ bên cạnh nút chính (chuỗi, theo ngôn ngữ video; \"\" = để trống) — BẮT BUỘC", "bam": "giây nút tự bấm (tuỳ; bỏ trống = không bấm)"},
+    mac_dinh={},                                              # 1.2.23 (H-12): hết "Theo dõi"/"Đang theo dõi"/nhãn số tiếng Việt hàn
+    hop={"anchor": "mc"}, dong=True,
+    vi_du={"ten": "@ten_kenh", "ten_that": "Tên kênh", "so": ["10", "20", "30"],
+           "nhan_so": ["<nhãn 1>", "<nhãn 2>", "<nhãn 3>"],
+           "bio": ["Dòng giới thiệu 1", "Dòng giới thiệu 2"], "link": "<liên kết>",
+           "nut": "<chữ nút chính>", "nut_da": "<chữ nút đã bấm>", "nut2": "<chữ nút phụ>"},
+    xem_truoc={"nhan_so": ["Nhãn 1", "Nhãn 2", "Nhãn 3"], "nut": "Nút 1", "nut_da": "Nút 3", "nut2": "Nút 2"}))
 def trang_ca_nhan(t, dur, W, H, c, p):
     surf, cv = be_mat(W, H)
     B = bang_mau(c, p)
@@ -428,9 +476,12 @@ def trang_ca_nhan(t, dur, W, H, c, p):
         pg = p_to(B["nhan"])
         pg.setShader(skia.GradientShader.MakeLinear([skia.Point(ax - ra_, ay - ra_), skia.Point(ax + ra_, ay + ra_)], [sk(B["nhan"]), sk(B["nhan2"])]))
         cv.drawCircle(ax, ay, ra_, pg)
-        tt = str(p.get("ten_that") or p.get("ten") or "?").strip("@ ")
-        dat(cv, anh_chu(c, (tt[:1] or "?").upper(), ra_ * 0.9, "#ffffff", vai="nhan"), ax, ay, "mc")
+        tt = str(p.get("ten_that") or p.get("ten") or "").strip("@ ")
+        if tt:                                                # 1.2.23 (H-11): chữ cái avatar đọc rõ trên dải nhan→nhan2 (hết "#ffffff")
+            dat(cv, anh_chu(c, tt[:1].upper(), ra_ * 0.9, chu_tren(tron(B["nhan"], B["nhan2"], 0.5), B["toi"], B["sang"]), vai="nhan"), ax, ay, "mc")
     so3 = (list(p.get("so") or []) + ["", "", ""])[:3]
+    if p.get("nhan_so") is None and any(str(x).strip() for x in so3):   # 1.2.23 (H-12): nhãn số là tham số (hết "bài viết/người theo dõi…" hàn)
+        raise c.thieu("lop.noi_dung.tham_so.nhan_so", "list 3 chữ dưới 3 số (chuỗi theo ngôn ngữ video; \"\" = bỏ nhãn đó)")
     nh3 = (list(p.get("nhan_so") or []) + ["", "", ""])[:3]
     sx0 = ax + ra_ + 26 * u
     w3 = (x1 - pad - sx0) / 3
@@ -450,6 +501,15 @@ def trang_ca_nhan(t, dur, W, H, c, p):
         y = b[3]
     y = y1 - pad - 66 * u
     bam = p.get("bam")
+    if bam not in (None, ""):                              # H-14 (đợt 2): "1,6s" / "1.6" / số → giây; không đọc được → thieu_truong có đường
+        b_, _ = doc_so(bam)
+        if b_ is None or b_ < 0:
+            raise c.thieu("lop.noi_dung.tham_so.bam", "giây nút tự bấm (số ≥ 0; bỏ trống = không bấm) — nhận %s" % str(bam)[:40])
+        bam = b_
+    if p.get("nut") is None:                                  # 1.2.23 (H-12): chữ nút là tham số (hết "Theo dõi"/"Đang theo dõi" hàn)
+        raise c.thieu("lop.noi_dung.tham_so.nut", "chữ nút chính (chuỗi theo ngôn ngữ video)")
+    if bam not in (None, "") and p.get("nut_da") is None:
+        raise c.thieu("lop.noi_dung.tham_so.nut_da", "chữ nút sau khi tự bấm (chuỗi; cần vì có bam)")
     kb = e_out(tien(t, float(bam), 0.25)) if bam not in (None, "") else 0.0
     bw = (w - 2 * pad - 16 * u) * 0.62
     pop = 1 - 0.06 * math.sin(math.pi * tien(t, float(bam), 0.25)) if bam not in (None, "") else 1.0
@@ -466,30 +526,31 @@ def trang_ca_nhan(t, dur, W, H, c, p):
     hop(cv, x0 + pad + bw + 16 * u, y, x1 - pad, y + 66 * u, 14 * u, B["the2"])
     nut2 = p.get("nut2")                                      # 1.2.21: chữ nút phụ là tham số (hết "Nhắn tin" hàn chết)
     if nut2 is None:
-        raise c.thieu("lop.noi_dung.tham_so.nut2", "chữ nút phụ cạnh nút chính (vd \"Nhắn tin\"; \"\" = để trống)")
+        raise c.thieu("lop.noi_dung.tham_so.nut2", "chữ nút phụ cạnh nút chính (chuỗi, theo ngôn ngữ video; \"\" = để trống)")
     if str(nut2):
         dat(cv, anh_chu(c, str(nut2), 28 * u, B["chu"], vai="nhan"), (x0 + pad + bw + 16 * u + x1 - pad) / 2, cyb, "mc")
     return ra(surf)
 
 
 # ---------------------------------------------------------------- thông báo điện thoại
-@dang_ky(**_the(
+@dang_ky_nhom(**_the(
     id="mau.thong-bao", ten="Thông báo điện thoại (xếp chồng)",
     mo_ta="Bằng chứng/khẩn cấp: thông báo trượt xuống từ trên, cái mới đẩy cái cũ xuống — đơn mới, tiền về, tin nhắn khách.",
     hop_nghia=["thông báo", "đơn mới", "tiền về", "ting ting", "có đơn", "tin nhắn đến", "notification"],
-    tham_so={"thong_bao": "list {app, tieu_de, noi_dung, t?, icon? (id kho), gio? (bây giờ)} hoặc [app, tiêu đề, nội dung] (≤ 6)",
+    tham_so={"thong_bao": "list {app, tieu_de, noi_dung, t?, icon? (id kho), gio? (chữ giờ góc phải, theo ngôn ngữ video; bỏ trống = không hiện)} "
+                          "hoặc [app, tiêu đề, nội dung, giây?, giờ?] (≤ 6)",
              "nhip": "giây giữa 2 thông báo (0.6)", "bat_dau": "giây cái đầu (0.1)", "toi_da": "số cái còn thấy cùng lúc (4)"},
     mac_dinh={"nhip": 0.6, "bat_dau": 0.1, "toi_da": 4},
-    hop={"anchor": "mc", "x": 0.5, "y": 0.24, "w": 0.92, "h": 0.32}, dong=True, sfx_goi_y=["ting thông báo", "rung điện thoại", "ka-ching"],
-    vi_du={"thong_bao": [["Shop Bán Hàng", "Đơn hàng mới #2841", "Áo khoác kaki · 459.000đ"], ["Ngân hàng", "+459.000đ", "Số dư tài khoản vừa tăng"],
-                         ["Tin nhắn", "Chị Lan", "Shop ơi ship giúp chị thêm 1 cái nha"]], "nhip": 0.6}))
+    hop={"anchor": "mc"}, dong=True,
+    vi_du={"thong_bao": [["Ứng dụng A", "Tiêu đề 1", "Nội dung 1"], ["Ứng dụng B", "Tiêu đề 2", "Nội dung 2"],
+                         ["Ứng dụng C", "Tiêu đề 3", "Nội dung 3"]]}))
 def thong_bao(t, dur, W, H, c, p):
     surf, cv = be_mat(W, H)
     B = bang_mau(c, p)
     font = p.get("font") or "than"
     ds = []
     for x in (p.get("thong_bao") or [])[:6]:
-        ds.append(muc(x, ("app", "tieu_de", "noi_dung", "t")))
+        ds.append(muc(x, ("app", "tieu_de", "noi_dung", "t", "gio")))     # 1.2.23 (H-12): dạng list cũng ghi được giờ
     ts = lich(len(ds), dur, p.get("nhip", 0.6), p.get("bat_dau", 0.1), [d.get("t") for d in ds])
     u = min(W / 1000.0, H / 330.0) * float(p.get("ti_le_chu", 1.0))
     m = 18 * u
@@ -497,13 +558,13 @@ def thong_bao(t, dur, W, H, c, p):
     pad = 26 * u
     ic = 76 * u
     rong = x1 - x0 - 2 * pad - ic - 22 * u
-    nen = voi_alpha("#ffffff", 0.93) if B["tong"] != "toi" else voi_alpha(tron(B["toi"], "#ffffff", 0.12), 0.95)
-    chu = B["toi"] if B["tong"] != "toi" else B["sang"]
-    phu = tron(chu, "#808080", 0.55)
+    # 1.2.23 (H-11): thẻ/chữ/chữ phụ theo bảng màu + tong_mau (hết thẻ "#ffffff" 0.93 và pha "#808080" hàn); kính giữ độ trong của bảng
+    nen = B["the"] if B["tong"] == "kinh" else voi_alpha(B["the"], 0.93)
+    chu, phu = B["chu"], B["phu"]
     the = []
     for i, d in enumerate(ds):
         i_a = anh_chu(c, str(d.get("app") or "").upper(), 22 * u, phu, vai="nhan", gian=0.06)
-        i_g = anh_chu(c, str(d.get("gio") or "bây giờ"), 22 * u, phu, vai=font)
+        i_g = anh_chu(c, str(d.get("gio")), 22 * u, phu, vai=font) if d.get("gio") else None    # 1.2.23 (H-12): hết "bây giờ" hàn
         i_t = anh_chu(c, str(d.get("tieu_de") or ""), 30 * u, chu, vai="nhan", rong=rong)
         i_n = anh_chu(c, str(d.get("noi_dung") or ""), vua(c, str(d.get("noi_dung") or ""), 28 * u, rong, 1, 2, co_min=22 * u, vai=font),
                       chu, vai=font, rong=rong) if d.get("noi_dung") else None
@@ -527,7 +588,7 @@ def thong_bao(t, dur, W, H, c, p):
         s = 1 - 0.02 * j
         cx = W / 2
         cv.save(); cv.translate(cx, yy); cv.scale(s, s); cv.translate(-cx, -yy)
-        bong(cv, x0, yy, x1, yy + h, 30 * u, 40 * u, 0.35 * a, dy=10 * u)
+        bong_the(cv, B, x0, yy, x1, yy + h, 30 * u, don_vi_goc(c), a)  # H-06 (đợt 2): bóng theo kênh/tham số (bong_the), không còn độ đậm/mờ hàn
         hop(cv, x0, yy, x1, yy + h, 30 * u, nen, a)
         ixc, iyc = x0 + pad + ic / 2, yy + pad + ic / 2
         img = anh(c, ds[i].get("icon"), 256, loai="icon") if ds[i].get("icon") else None
@@ -537,13 +598,15 @@ def thong_bao(t, dur, W, H, c, p):
             mau_ic = (B["nhan"], B["nhan2"], tron(B["nhan"], B["nhan2"], 0.5))[i % 3]
             pg = p_to(mau_ic, a)
             pg.setShader(skia.GradientShader.MakeLinear([skia.Point(ixc, iyc - ic / 2), skia.Point(ixc, iyc + ic / 2)],
-                                                        [sk(tron(mau_ic, "#ffffff", 0.2), a), sk(mau_ic, a)]))
+                                                        [sk(tron(mau_ic, B["sang"], 0.2), a), sk(mau_ic, a)]))
             cv.drawRRect(rr(ixc - ic / 2, iyc - ic / 2, ixc + ic / 2, iyc + ic / 2, ic * 0.24), pg)
-            ap = str(ds[i].get("app") or "?").strip()
-            dat(cv, anh_chu(c, (ap[:1] or "?").upper(), ic * 0.5, chu_tren(mau_ic), vai="nhan"), ixc, iyc, "mc", a)
+            ap = str(ds[i].get("app") or "").strip()
+            if ap:                                            # 1.2.23 (H-11): chữ trên icon đọc rõ theo toi/sang của video (hết #111114/#ffffff mặc định của chu_tren)
+                dat(cv, anh_chu(c, ap[:1].upper(), ic * 0.5, chu_tren(mau_ic, B["toi"], B["sang"]), vai="nhan"), ixc, iyc, "mc", a)
         tx = x0 + pad + ic + 22 * u
         b = dat(cv, i_a, tx, yy + pad, "tl", a)
-        dat(cv, i_g, x1 - pad, yy + pad, "tr", a)
+        if i_g is not None:
+            dat(cv, i_g, x1 - pad, yy + pad, "tr", a)
         b = dat(cv, i_t, tx, b[3] + 6 * u, "tl", a)
         if i_n:
             dat(cv, i_n, tx, b[3] + 2 * u, "tl", a)

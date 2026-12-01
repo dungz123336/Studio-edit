@@ -14,7 +14,8 @@ goi(du_an, ghi=True, anh=True) → dict  (ghi <du_an>/doc/kho-video.json + ảnh
     nhất của hồ sơ), `dur`, `cong_dung`/`nang_luong`/`de_doc` (nhãn AI đã gắn — dữ liệu, không phải gợi ý).
   nhac/icon/nen/lut = danh sách gộp (không trùng) của các bảng loại đó; sfx = {theo: [mục]} (nhóm theo chữ ký) — giữ hình dạng
   cũ cho cong_thuc._NhomSfx / nao.kiem / doc.tom_tat; font = {"so", "du_dau", "bang", "font_khoa_ho_so"}.
-  cum_loi    cụm lời kèm giây thành phẩm (dữ liệu để AI gắn icon/sfx theo lời; AI tự tra: `python v3/kho/tim.py <loại> "<nghĩa>"`).
+  cum_loi    cụm lời kèm giây thành phẩm (dữ liệu để AI gắn icon/sfx theo lời; AI tự tra: `"<Python của Studio>" v2/st.py kho <loại> "<nghĩa>"`
+             — 1.2.23 (K-12): `huong_dan` ghi ĐÚNG đường Python venv của máy này (lenh_tra_kho), không còn `python …` trần).
 Số mục mỗi bảng = cau_hinh v3.kho.so_ung_vien (8). Lịch sử chống lặp = v3.kho.n_lich_su (30) — chỉ ĐẾM, không loại bỏ.
 
     python v3/kho/goi_video.py <du_an>
@@ -25,6 +26,18 @@ import chung
 from kho import tim as T, lich_su, tai as _TAI
 
 SO_UNG_VIEN = 8
+
+
+def python_studio():
+    """Python của Studio (.venv có đủ thư viện) — macOS không có lệnh `python`, Windows `python` hay là lối tắt Microsoft Store / bản
+    Python khác thiếu thư viện → AI phải gọi đúng đường này. Không có venv (chạy tay) → Python đang chạy."""
+    p = os.path.join(chung.SKILL, ".venv", "Scripts", "python.exe") if os.name == "nt" else os.path.join(chung.SKILL, ".venv", "bin", "python")
+    return p if os.path.isfile(p) else sys.executable
+
+
+def lenh_tra_kho(loai="<loai>", nghia="<nghĩa>"):
+    """K-12: câu lệnh tra kho theo nghĩa cho AI — chạy trong thư mục app (dong_co dặn AI đứng ở đó), qua v2/st.py kho (Python venv)"""
+    return f'"{python_studio()}" v2/st.py kho {loai} "{nghia}"'
 
 
 def so_ung_vien():
@@ -117,6 +130,14 @@ def _gon(m, dem, tranh):
          "da_dung": dem.get(m["id"], 0)}
     if m["id"] in tranh:
         r["ho_so_da_dung"] = tranh[m["id"]]
+    if m["loai"] in ("sfx", "nhac"):                      # 1.2.22: nhãn NGHE THẬT (CLAP) — không phải đoán từ tên tệp
+        try:
+            from kho import clap_chi_muc as _CM
+            cm = _CM.nap()
+            if cm and cm["nhan"].get(m["id"]):
+                r["nghe"] = ", ".join(x[0] for x in cm["nhan"][m["id"]])
+        except Exception:
+            pass
     if sd.get("dur") is not None:
         r["dur"] = round(float(sd["dur"]), 2)
     if m["loai"] == "nhac":
@@ -299,8 +320,9 @@ def goi(du_an, ghi=True, anh=True):
     dem = lich_su.dem_toan_may()
     n = so_ung_vien()
 
-    tu, giu = loi.get("tu", []), catj.get("giu", [])
-    dur = float(catj.get("dur_sau") or loi.get("dur") or 60)
+    from doc import cat as _cat
+    tu, giu = loi.get("tu", []), _cat.giu_ai(catj)   # 1.2.23 (F-13): giây theo dòng thời gian AI đọc (giu_doc), như tóm tắt
+    dur = float(_cat.dur_ai(catj) or loi.get("dur") or 60)
     try:
         cum = _cum_loi(tu, giu) if tu else []
     except Exception:
@@ -342,13 +364,14 @@ def goi(du_an, ghi=True, anh=True):
     g["tong"] = len(g["nhac"]) + sum(len(v) for v in g["sfx"].values()) + len(g["icon"]) + len(g["nen"]) + len(g["lut"]) \
         + sum(len(b["muc"]) for b in bang["font"])
     g["chua_gan_nghia"] = sum(chua.values())
-    g["huong_dan"] = ("BẢNG SỐ ĐO của kho, máy không chọn hộ. `kho` = kho có gì/bao nhiêu + nhãn công dụng AI phổ biến; `bang[loai]` = top "
+    g["lenh_tra"] = lenh_tra_kho()                         # K-12: lệnh tra đúng Python venv của máy này (Mac/Windows)
+    g["huong_dan"] = ("BẢNG SỐ ĐO của kho, máy không chọn hộ. Cần đúng NGHĨA (icon 'điện thoại', sfx 'tinh chuông cao ngân', nhạc "
+                      f"'piano chậm') → tự tra bằng lệnh trong `lenh_tra` (đứng ở thư mục app): {g['lenh_tra']} — trả top-8 kèm diem_td, "
+                      "chữ ký, đã dùng; rồi ghi id vào công thức (am.nhac.id, am.sfx[].id, hinh.noi_dung.duong, the.noi_dung.icon, nen_moi "
+                      "kho, font). `kho` = kho có gì/bao nhiêu + nhãn công dụng AI phổ biến; `bang[loai]` = top "
                       f"{n} mỗi bảng theo số đo (ít dùng, dài, năng lượng, chữ ký tiếng, đủ dấu, khung) — mỗi mục có `chu_ky` (đo), `da_dung` "
                       f"(số dự án trên máy, 12 tháng), `ho_so_da_dung` (số video trong {n_ls} video gần nhất của hồ sơ: để bạn tự thấy lặp). "
-                      "Cần đúng NGHĨA (icon 'điện thoại', sfx 'tinh chuông cao ngân', nhạc 'piano chậm') → tự tra: "
-                      "`python v3/kho/tim.py <loai> \"<nghĩa>\"` (trả top-8 kèm diem_td, chữ ký, đã dùng) rồi ghi id vào công thức "
-                      "(am.nhac.id, am.sfx[].id, hinh.noi_dung.duong, the.noi_dung.icon, nen_moi kho, font). `cum_loi` = cụm lời + giây "
-                      "thành phẩm để gắn icon/sfx theo lời. LUT: `cho_chinh_mau` false = người dùng chưa cho chỉnh màu.")
+                      "`cum_loi` = cụm lời + giây thành phẩm để gắn icon/sfx theo lời. LUT: `cho_chinh_mau` false = người dùng chưa cho chỉnh màu.")
     d = os.path.join(du_an, "doc")
     os.makedirs(d, exist_ok=True)
     if anh:

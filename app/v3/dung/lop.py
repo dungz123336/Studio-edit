@@ -4,7 +4,7 @@ Kiểu: chu · khoi · the · hinh · video · duong · py · mau · web. Giải
 không đè mặt → dời → thu tới ne_mat.thu_toi của KÊNH → lỗi de_mat (ti_le đặt lại 1)), ket_xuat_sprite (PNG dedup + ffconcat), phu_de_sang_lop (cụm + karaoke).
 1.2.21: máy không còn số thẩm mỹ riêng — mọi mặc định đọc ctx.quyet_dinh (quyet-dinh.json của kênh, Kế hoạch 1.2.21 §1c); thiếu → ThieuTruong
 {"duong","ma":"thieu_truong"}. Lớp có vi_tri.w,h ≥ 0.9 = toàn khung (không né mặt/vùng an toàn/thu). Cache ảnh có trần RAM (CacheAnh, cau_hinh cache_anh_mb)."""
-import unicodedata, os, io, math, json, hashlib, importlib.util, threading, statistics, subprocess
+import unicodedata, os, io, sys, math, json, hashlib, threading, statistics, subprocess, bisect
 import numpy as np
 import cv2
 import skia
@@ -16,6 +16,7 @@ except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     import chung
 from dung import anim as _anim
+from dung import camera as _camera
 from dung import chu as _chu
 
 ANCHOR = {"tl": (0, 0), "tc": (0.5, 0), "tr": (1, 0), "ml": (0, 0.5), "mc": (0.5, 0.5), "mr": (1, 0.5), "bl": (0, 1), "bc": (0.5, 1), "br": (1, 1)}
@@ -80,6 +81,11 @@ MAT_NOI_TREN = 0.12      # khung mặt (lông mày→cằm của YuNet) nới l�
 MAT_NOI_NGANG = 0.05     # nới hai bên × rộng mặt — hình học YuNet (vật lý)
 
 
+
+def _co_tep(p):
+    """1.4.2: đường dẫn tệp có thật"""
+    return isinstance(p, str) and bool(p) and os.path.isfile(p)
+
 class Ctx:
     """ngữ cảnh dựng: W,H,fps · font(vai|id)→file · mat.json · kho.lay(id) · cat · camera · nguồn"""
 
@@ -107,6 +113,17 @@ class Ctx:
 
     # ---- font
     def font_file(self, ten):
+        """1.4.2 (L04-1): id kho (font.xxx) / tên họ / đường dẫn → tệp THẬT trước khi rơi về font mặc định của vai; rơi về mặc định
+        khi ĐÃ có tên font cụ thể = font bị mất → ghi self.font_mat (dung.py báo lỗi, kiem chặn giao) thay vì lặng lẽ vẽ Be Vietnam Pro."""
+        if isinstance(ten, str) and ten and os.path.isfile(ten):
+            return ten
+        if isinstance(ten, str) and ten and ten not in _chu.VAI_MAC_DINH:
+            try:
+                p = self.tai_nguyen(ten)
+                if p and os.path.isfile(p) and p.lower().endswith((".ttf", ".otf", ".ttc")):
+                    return p
+            except Exception:
+                pass
         if callable(self.font):
             try:
                 p = self.font(ten)
@@ -124,7 +141,10 @@ class Ctx:
                 return p
         except ThieuTruong:
             pass
-        return _chu.giai_font(ten)
+        p = _chu.giai_font(ten)
+        if isinstance(ten, str) and ten and ten not in _chu.VAI_MAC_DINH and os.path.basename(str(p)) != os.path.basename(ten):
+            self.font_mat = getattr(self, "font_mat", set()) | {ten}
+        return p
 
     # ---- kho / tài nguyên
     def tai_nguyen(self, id_or_path):
@@ -147,10 +167,31 @@ class Ctx:
         return None
 
     # ---- thời gian: thành phẩm → gốc
+    def _bang_cat(self):
+        """G-02 (1.2.23): (đầu, cuối) giây thành phẩm của từng đoạn cat — lập MỘT lần (cat đổi đối tượng/độ dài thì lập lại).
+        Có đoạn âm (b < a) → None (goc quét tuyến tính như cũ)."""
+        k = (id(self.cat), len(self.cat))
+        b = getattr(self, "_bc", None)
+        if b is None or b[0] != k:
+            dau, cuoi, off, am = [], [], 0.0, False
+            for seg in self.cat:
+                d = float(seg["b"]) - float(seg["a"])
+                am = am or d < 0
+                dau.append(off); off += d; cuoi.append(off)
+            b = (k, None if am else (dau, cuoi))
+            self._bc = b
+        return b[1]
+
     def goc(self, t):
-        """giây thành phẩm → (src, giây gốc) theo cat; không có cat → (0, t)"""
+        """giây thành phẩm → (src, giây gốc) theo cat; không có cat → (0, t). G-02: tra nhị phân trên bảng cat (trước: quét cả cat mỗi lần)."""
         if not self.cat:
             return 0, t
+        bang = self._bang_cat()
+        if bang is not None:
+            dau, cuoi = bang
+            i = min(bisect.bisect_right(cuoi, t), len(self.cat) - 1)      # đoạn đầu tiên có t < cuối (quá hết → đoạn cuối, như cũ)
+            seg = self.cat[i]
+            return int(seg.get("src", 0)), float(seg["a"]) + (t - dau[i])
         off = 0.0
         for seg in self.cat:
             d = float(seg["b"]) - float(seg["a"])
@@ -166,20 +207,16 @@ class Ctx:
 
     # ---- camera tại t → (z, cx, cy)
     def camera_tai(self, t):
-        kfs = sorted(self.camera or [], key=lambda k: float(k.get("t", 0)))
-        if not kfs:
+        """(z, cx, cy) của khung cắt camera tại giây thành phẩm t — G-16 (1.2.23): CÙNG công thức với ffmpeg (camera.gia_tri_tai:
+        _chuan kẹp z ≥ 1, thiếu z/x/y = 1/0.5/0.5, keyframe chồng trượt tiếp từ giá trị đang có) rồi kẹp tâm vào [1/(2z), 1 − 1/(2z)]
+        như ffmpeg kẹp khung cắt trong ảnh (crop/perspective clip(…,0,W−w)). Trước: nội suy riêng không kẹp → pan sát mép làm toạ độ mặt
+        lệch ~0,35 khung, lớp so_voi=mat / né mặt đặt sai chỗ. Ease thiếu → quyet_dinh camera.ease → thieu_truong như cũ."""
+        if not self.camera:
             return 1.0, 0.5, 0.5
-        z, cx, cy = 1.0, 0.5, 0.5
-        for k in kfs:
-            kt = float(k.get("t", 0)); dai = float(k.get("dai", 0))
-            if t < kt:
-                break
-            # 1.2.21: ease camera không còn mặc định "out" — keyframe thiếu ease → quyet_dinh camera.ease → thieu_truong
-            u = _anim.ease(k.get("ease") or quyet(self, "camera.ease"), (t - kt) / dai) if dai > 0 else 1.0
-            z = z + (float(k.get("z", z)) - z) * u
-            cx = cx + (float(k.get("x", cx)) - cx) * u
-            cy = cy + (float(k.get("y", cy)) - cy) * u
-        return z, cx, cy
+        z, cx, cy = _camera.gia_tri_tai(self.camera, t, ease_mac_dinh=quyet(self, "camera.ease", None))
+        z = max(1.0, float(z))
+        bien = 0.5 / z
+        return z, min(max(float(cx), bien), 1.0 - bien), min(max(float(cy), bien), 1.0 - bien)
 
     def _nguon_sang_khung(self, src, x, y, t):
         """toạ độ 0..1 của khung nguồn → 0..1 của khung thành phẩm (cover + camera)"""
@@ -191,21 +228,61 @@ class Ctx:
         return (x - (cx - 0.5 / z)) * z, (y - (cy - 0.5 / z)) * z
 
     # ---- mặt
+    def _bang_mat(self):
+        """G-02 (1.2.23): chỉ mục mat.json lập MỘT lần: {src: ([t tăng dần], [(chỉ số trong danh sách, khung)])}. Cùng t → giữ khung đứng
+        trước trong danh sách (đúng như vòng quét cũ chọn khi bằng nhau)."""
+        ds = self.mat["khung"]
+        k = (id(self.mat), id(ds), len(ds))
+        b = getattr(self, "_bm", None)
+        if b is None or b[0] != k:
+            nhom = {}
+            for i, kh in enumerate(ds):
+                nhom.setdefault(kh.get("src", 0), []).append((float(kh["t"]), i, kh))
+            bang = {}
+            for src, ls in nhom.items():
+                ls.sort(key=lambda x: (x[0], x[1]))
+                ts, ks = [], []
+                for t, i, kh in ls:
+                    if ts and ts[-1] == t:
+                        continue
+                    ts.append(t); ks.append((i, kh))
+                bang[src] = (ts, ks)
+            b = (k, bang)
+            self._bm = b
+            self._mat_nho = {}
+        return b[1]
+
+    def _khung_mat_gan(self, src, tg):
+        """khung mat.json cùng src có t gần tg nhất (bằng nhau → khung đứng trước trong danh sách) — tra nhị phân thay quét cả tệp"""
+        mc = self._bang_mat().get(src)
+        if not mc:
+            return None
+        ts, ks = mc
+        j = bisect.bisect_left(ts, tg)
+        ung = [(abs(ts[c] - tg), ks[c][0], ks[c][1]) for c in (j - 1, j) if 0 <= c < len(ts)]
+        return min(ung, key=lambda x: (x[0], x[1]))[2] if ung else None
+
     def mat_tai(self, t0, t1):
-        """mặt (lớn nhất mỗi khung) trung vị trong [t0,t1] giây thành phẩm → {"x","y","w","h","x0","y0","x1","y1","co"} toạ độ khung; None nếu không có dữ liệu"""
+        """mặt (lớn nhất mỗi khung) trung vị trong [t0,t1] giây thành phẩm → {"x","y","w","h","x0","y0","x1","y1","co"} toạ độ khung; None nếu không có dữ liệu.
+        G-02 (1.2.23): tra nhị phân + nhớ kết quả theo (t0, t1) (xếp nhóm, giải vị trí, né phụ đề gọi lại cùng khoảng)."""
         if not self.mat or not self.mat.get("khung"):
             return None
+        self._bang_mat()
+        kn = (round(float(t0), 6), round(float(t1), 6), id(self.camera), len(self.camera or []), id(self.cat), len(self.cat or []))
+        if kn in self._mat_nho:
+            r = self._mat_nho[kn]
+            return dict(r) if r is not None else None
+        r = self._mat_tai(t0, t1)
+        self._mat_nho[kn] = r
+        return dict(r) if r is not None else None
+
+    def _mat_tai(self, t0, t1):
         ds = []
         n = max(2, int((t1 - t0) * 5) + 1)
         for i in range(n):
             t = t0 + (t1 - t0) * i / max(1, n - 1)
             src, tg = self.goc(t)
-            tot = None
-            for k in self.mat["khung"]:
-                if k.get("src", 0) != src:
-                    continue
-                if tot is None or abs(float(k["t"]) - tg) < abs(float(tot["t"]) - tg):
-                    tot = k
+            tot = self._khung_mat_gan(src, tg)
             if tot is None or abs(float(tot["t"]) - tg) > 1.0 / max(1, self.mat.get("fps_mau", 5)) + 0.3:
                 continue
             ms = tot.get("mat") or []
@@ -233,14 +310,30 @@ class Ctx:
     # ---- nền đã dựng / mặt nạ người (cho mẫu lam_nen) — đọc tuần tự qua ffmpeg pipe, cache khung gần
     def _bo_doc(self, loai, lop):
         p = self.base if loai == "nen" else self.alpha_tl
+        ng = getattr(lop, "nen_ghep", None) if (loai == "nen" and lop is not None) else None
+        if ng and ng[0]:                          # H-01 (đợt 2): mẫu che_lop_duoi đọc khung ĐÃ GHÉP các lớp z thấp hơn (dung.py dựng)
+            p = ng[0]
         k = (loai, id(lop) if lop is not None else None, threading.get_ident(), p)
         d = self._doc.get(k)
         if d is None:
             if not p or not os.path.isfile(p):
                 return None
-            d = _DocKhung(p, self.W, self.H, self.fps, 3 if loai == "nen" else 1)
+            d = _DocKhung(p, self.W, self.H, self.fps, 3 if loai == "nen" else 1, bao=self._noi_bao_doc(loai, lop, p))
             self._doc[k] = d
         return d
+
+    def _noi_bao_doc(self, loai, lop, p):
+        """T3-04 (đợt 2): nơi bộ đọc khung báo lỗi đọc ống (treo / mã ≠ 0 / cụt) — lớp có `loi` (đi theo meta sprite, kể cả vẽ ở tiến trình
+        con) → lop.loi, không có lớp → ctx.loi. Một lần mỗi (danh sách, tệp)."""
+        ds = lop.loi if (lop is not None and isinstance(getattr(lop, "loi", None), list)) else self.loi
+        lid = getattr(lop, "id", None) if lop is not None else None
+        nhan = "nền đã dựng" if loai == "nen" else "mặt nạ người"
+
+        def bao(mo_ta):
+            if not any(l.get("id") == "video_doc_loi" and l.get("tep") == p for l in ds):
+                ds.append({"id": "video_doc_loi", "lop": lid or loai, "tep": p,
+                           "mo_ta": f"{nhan} `{os.path.basename(p)}`: {mo_ta}"})
+        return bao
 
     def _cat_hop(self, fr, lop):
         x0, y0, w, h = lop.khoi()
@@ -255,11 +348,15 @@ class Ctx:
 
     def lay_nen(self, lop, t, ca_khung=True):
         """RGB uint8 CỠ KHUNG (H, W, 3) của NỀN đã dựng (cắt + camera + màu + nền mới, chưa có lớp nào) tại giây t TÍNH TỪ t0 của lớp
-        (đúng t mà CongCu.nen(t) truyền). ca_khung=False → cắt đúng hộp lớp (h, w, 3). Chưa có base → None."""
+        (đúng t mà CongCu.nen(t) truyền). ca_khung=False → cắt đúng hộp lớp (h, w, 3). Chưa có base → None.
+        H-01/H-01b (đợt 2): lớp có `nen_ghep` = (tệp, khung đầu) — mẫu `che_lop_duoi` (chuyển cảnh biến dạng, màn hình lồng) — đọc khung
+        ĐÃ GHÉP base + mọi lớp z thấp hơn đang hiện (b-roll, ảnh, thẻ, chữ…) thay cho base trần (dung._ghep_duoi dựng một lần mỗi lớp)."""
         d = self._bo_doc("nen", lop)
         if d is None:
             return None
-        fr = d.lay(int(round((float(lop.t0 if lop is not None else 0) + float(t)) * self.fps)))
+        ng = getattr(lop, "nen_ghep", None) if lop is not None else None
+        f_off = int(ng[1]) if ng and ng[0] else 0
+        fr = d.lay(int(round((float(lop.t0 if lop is not None else 0) + float(t)) * self.fps)) - f_off)
         if fr is None:
             return None
         return fr if (ca_khung or lop is None) else self._cat_hop(fr, lop)
@@ -268,16 +365,17 @@ class Ctx:
         """mặt nạ NGƯỜI uint8 0..255 CỠ KHUNG (H, W). lop=None: t là giây THÀNH PHẨM; có lop: t tính từ t0 của lớp
         (ca_khung=False → cắt đúng hộp lớp). Chưa có rãnh alpha → engine tách người (đoạn lớp cần, một lần) rồi đọc; không tách được → None."""
         can = (float(lop.t0), float(lop.t1)) if lop is not None else (0.0, max(self.tong_dai(), float(t) + 0.1))
-        kh = getattr(self, "_alpha_khoang", None)
-        if self.tao_alpha is not None and (kh is None or can[0] < kh[0] - 1e-3 or can[1] > kh[1] + 1e-3):
-            with self._khoa_alpha:                    # chỉ tách người đoạn lớp CẦN (hợp các đoạn đã cần) — một lần mỗi lớp
+        if self.tao_alpha is not None and not self._alpha_phu(can):
+            with self._khoa_alpha:                    # chỉ tách người đoạn lớp CẦN — một lần mỗi lớp
                 kh = getattr(self, "_alpha_khoang", None)
-                if self.tao_alpha is not None and (kh is None or can[0] < kh[0] - 1e-3 or can[1] > kh[1] + 1e-3):
+                if self.tao_alpha is not None and not self._alpha_phu(can):
                     moi = (min(can[0], kh[0]), max(can[1], kh[1])) if kh else can
                     try:
-                        p = self.tao_alpha(moi)
+                        p = self.tao_alpha(can if hasattr(self.tao_alpha, "doan") else moi)
                         if p:
                             self.alpha_tl, self._alpha_khoang = p, moi
+                            if hasattr(self.tao_alpha, "doan"):
+                                self._alpha_doan = list(self.tao_alpha.doan or [])
                         else:
                             self.tao_alpha = None
                     except Exception as ex:
@@ -292,6 +390,15 @@ class Ctx:
             return None
         fr = fr[:, :, 0]
         return fr if (ca_khung or lop is None) else self._cat_hop(fr, lop)
+
+    def _alpha_phu(self, can):
+        """1.2.24: rãnh alpha hiện tại có mặt nạ THẬT cho cả đoạn `can` không. Rãnh tách theo đoạn (_alpha_doan) có vùng đen
+        giữa các đoạn → xét từng đoạn; rãnh cũ (chỉ có _alpha_khoang) → xét khoảng như trước."""
+        ds = getattr(self, "_alpha_doan", None)
+        if ds:
+            return any(p <= can[0] + 1e-3 and q >= can[1] - 1e-3 for p, q in ds)
+        kh = getattr(self, "_alpha_khoang", None)
+        return kh is not None and can[0] >= kh[0] - 1e-3 and can[1] <= kh[1] + 1e-3
 
     def nguoi(self, lop, t):
         """cho mẫu: mặt nạ người uint8 tại giây t TỪ t0 của lớp, CẮT ĐÚNG HỘP lớp (h, w) — mẫu toàn khung thì = cỡ khung.
@@ -312,7 +419,8 @@ class Ctx:
         return {"W": self.W, "H": self.H, "fps": self.fps, "font": self.font if isinstance(self.font, dict) else {},
                 "mat": self.mat, "du_an": self.du_an, "cat": self.cat, "camera": self.camera, "nguon": self.nguon,
                 "kich_thuoc": {str(k): v for k, v in self.kich_thuoc.items()}, "pc": getattr(self, "pc", None) or {},
-                "ti_le_px": self.ti_le_px, "base": self.base, "alpha_tl": self.alpha_tl, "quyet_dinh": self.quyet_dinh}
+                "ti_le_px": self.ti_le_px, "base": self.base, "alpha_tl": self.alpha_tl, "quyet_dinh": self.quyet_dinh,
+                "lut_lop": getattr(self, "lut_lop", None)}
 
     @staticmethod
     def tu_dict(d, kho=None):
@@ -321,38 +429,131 @@ class Ctx:
         c.pc = d.get("pc") or {}
         c.ti_le_px = float(d.get("ti_le_px") or 1.0)
         c.base, c.alpha_tl = d.get("base"), d.get("alpha_tl")
+        c.lut_lop = d.get("lut_lop")
         return c
 
 
-class _DocKhung:
-    """đọc khung video W×H (rgb24 | gray) tuần tự qua ffmpeg pipe; nhảy lùi / xa > 3 s thì mở lại ở -ss. Giữ khung vừa đọc."""
+def _ong_khung():
+    """doc.ong_khung (T3-04): bộ đọc ống ffmpeg có canh đứng im + stderr + mã thoát + đếm khung (nạp lười)"""
+    from doc import ong_khung
+    return ong_khung
 
-    def __init__(self, path, W, H, fps, kenh=3):
+
+class _Ong:
+    """T3-04 (đợt 2): một lượt đọc khung tuần tự qua ống ffmpeg bằng doc.ong_khung.DocOng — lấy từng khung theo nhu cầu, đóng sớm
+    = giết ffmpeg. Hết ống → .het True; .doc mang so_khung / ma / err / treo để xét lượt đọc có TRỌN không (ly_do)."""
+
+    def __init__(self, cmd, kich):
+        self.doc = _ong_khung().DocOng(cmd, kich)
+        self._it = iter(self.doc)
+        self.het = False
+
+    def lay(self):
+        """khung kế (bytes đúng `kich`) hoặc None khi hết ống (EOF / lỗi / treo — xem ly_do)"""
+        if self.het:
+            return None
+        try:
+            return next(self._it)
+        except StopIteration:
+            self.het = True
+            return None
+
+    def dong(self):
+        try:
+            self._it.close()                              # generator đang dừng ở yield → finally của DocOng giết ffmpeg + dọn luồng
+        except Exception:
+            pass
+        self.het = True
+
+    def ly_do(self, info, fps_ra, tu, lap=False):
+        """lý do lượt đọc KHÔNG trọn (câu tiếng Việt) hoặc None = hết tệp THẬT.
+        - treo / mã thoát ≠ 0 → luôn là lỗi;
+        - lap (-stream_loop -1) → ống không bao giờ tự hết: dừng = lỗi;
+        - so số khung với số mong đợi từ chỗ seek tới hết HÌNH (ong_khung.so_khung_mong): thiếu > 3 % (+2) là cụt — chỉ kết luận khi container
+          ghi nb_frames (mp4/mov: tệp cụt vẫn mang số khung đầy đủ trong header) hoặc ffmpeg có in lỗi; mkv/webm không ghi số khung mà stderr
+          sạch → không đoán (tiếng dài hơn hình không bị coi là cụt)."""
+        d = self.doc
+        if d.treo is not None or d.ma not in (0, None):
+            return d.ly_do_hong(0)
+        err = (d.err or "").strip()
+        if lap:
+            return f"video lặp dừng bất thường sau {d.so_khung} khung" + (f" ({err.splitlines()[-1][:160]})" if err else "")
+        mong = _ong_khung().so_khung_mong(info, fps_ra, tu) if info else 0.0
+        if mong <= 2:                                     # seek tới / quá cuối tệp: hết thật
+            return None
+        ly = d.ly_do_hong(mong)
+        if ly and (int((info or {}).get("nb_frames") or 0) > 0 or err):
+            return ly
+        return None
+
+
+class _DocKhung:
+    """đọc khung video W×H (rgb24 | gray) tuần tự qua ffmpeg pipe; nhảy lùi / xa > 3 s thì mở lại ở -ss. Giữ khung vừa đọc.
+    T3-04 (đợt 2): ống đọc qua doc.ong_khung.DocOng — ffmpeg đứng im quá ong_khung.im_toi_da() giây → giết (trước: read() chặn vô hạn,
+    stderr DEVNULL, bỏ mã thoát); khi hết ống xét mã thoát + số khung: hỏng (treo / mã ≠ 0 / cụt — ổ bị rút, tệp hỏng đuôi) → `bao(lý do)`
+    (lỗi video_doc_loi có tên tệp; không ném làm hỏng cả lần dựng) rồi giữ khung cuối đọc được; treo → không mở lại tệp đó (không treo lại
+    mỗi khung). Hết tệp thật (mã 0, đủ khung) → giữ khung cuối như cũ, không báo."""
+
+    def __init__(self, path, W, H, fps, kenh=3, bao=None):
         self.path, self.W, self.H, self.fps, self.kenh = path, int(W), int(H), float(fps), kenh
         self.proc = None; self.idx = -1; self.cur = None; self.het = False
+        self.bao = bao
+        self.hong = None                                  # lý do lượt đọc hỏng gần nhất (None = lành)
+        self._treo = False
+        self._tu = 0.0
+        self._info = None
 
     def _mo(self, idx):
         self.dong()
         if not hasattr(self, "_loc"):
             self._loc = loc_mau_vao(self.path) if self.kenh == 3 else ""    # 1.2.21: nguồn 10-bit/HDR → ép về yuv420p/bt709 TRƯỚC scale
         vf = (self._loc + "," if self._loc else "") + f"scale={self.W}:{self.H}"
-        cmd = [chung.duong("ffmpeg"), "-v", "error", "-nostdin", "-ss", "%.6f" % (max(0, idx) / self.fps), "-i", self.path,
+        self._tu = max(0, idx) / self.fps
+        cmd = [chung.duong("ffmpeg"), "-v", "error", "-nostdin", "-ss", "%.6f" % self._tu, "-i", self.path,
                "-vf", vf, "-colorspace", "bt709", "-f", "rawvideo", "-pix_fmt", "rgb24" if self.kenh == 3 else "gray", "-"]
-        self.proc = chung.popen(cmd, stdout=subprocess.PIPE)
+        self.proc = _Ong(cmd, self.W * self.H * self.kenh)
         self.idx = idx - 1; self.het = False
+
+    def _xet_het(self):
+        """ống vừa hết: hết thật hay hỏng (T3-04)"""
+        if self._info is None:
+            try:
+                self._info = chung.ffprobe(self.path) or {}
+            except Exception:
+                self._info = {}
+        fps_tep = float(self._info.get("fps") or 0) or self.fps     # không có lọc fps: ffmpeg nhả đúng số khung của tệp
+        ly = self.proc.ly_do(self._info, fps_tep, self._tu)
+        if not ly:
+            return
+        self.hong = ly
+        self._treo = self._treo or self.proc.doc.treo is not None
+        try:
+            chung.log(None, f"đọc khung `{self.path}` hỏng: {ly}")
+        except Exception:
+            pass
+        if self.bao:
+            try:
+                self.bao(ly)
+            except Exception:
+                pass
 
     def lay(self, idx):
         idx = max(0, int(idx))
         if self.cur is not None and idx == self.idx:
             return self.cur
+        if self._treo:                                    # giải mã tệp này đã treo một lần → không mở lại (mỗi khung lại chờ im_toi_da)
+            return self.cur
         if self.proc is None or idx < self.idx or idx > self.idx + 3 * self.fps:
-            if self.het and self.cur is not None and idx > self.idx:
-                return self.cur                       # đã hết file: giữ khung cuối
+            if self.het and (self.cur is not None or self.hong) and idx > self.idx:
+                return self.cur                       # đã hết file (hoặc đọc hỏng — đã báo): giữ khung cuối, không mở lại mỗi khung
             self._mo(idx)
         n = self.W * self.H * self.kenh
         while self.idx < idx:
-            buf = self.proc.stdout.read(n) if self.proc else b""
-            if len(buf) < n:
+            buf = self.proc.lay() if self.proc else None
+            if buf is None or len(buf) < n:
+                if not self.het and self.proc is not None:
+                    self.het = True
+                    self._xet_het()
                 self.het = True
                 break
             self.idx += 1
@@ -362,7 +563,7 @@ class _DocKhung:
     def dong(self):
         if self.proc:
             try:
-                self.proc.stdout.close(); self.proc.kill(); self.proc.wait(timeout=5)
+                self.proc.dong()
             except Exception:
                 pass
             self.proc = None
@@ -540,57 +741,69 @@ class Lop:
             huong_duoc = ("xuong",)
         else:
             huong_duoc = ("len", "xuong", "trai", "phai")
-        cac_ti_le = [1.0]
+        # 1.2.24 (B6): phía NEO hết chỗ (kể cả khi thu) → thử thêm các phía còn lại của mặt (lên/xuống/trái/phải, gần nhất) trước khi
+        # chặn. Đo 18/11: một lớp B-roll che mặt mà phía neo không vừa làm việc rơi khỏi luồng một lần (thêm ~2,4 triệu token).
+        cac_pha = [huong_duoc] + ([("len", "xuong", "trai", "phai")] if len(huong_duoc) < 4 else [])
         x0 = y0 = w = h = 0
-        for lan in range(64):
-            if lan >= len(cac_ti_le):
+        cac_ti_le = [1.0]
+        for pha, hd in enumerate(cac_pha):
+            cac_ti_le = [1.0]
+            xong = False
+            for lan in range(64):
+                if lan >= len(cac_ti_le):
+                    break
+                ti_le = cac_ti_le[lan]
+                self.ti_le = ti_le
+                w, h = self.kich_thuoc()
+                x0, y0 = px - ax * w, py - ay * h
+                # vùng an toàn: đẩy vào (nếu khối to hơn vùng thì căn theo cạnh gần anchor)
+                nx0, ny0 = x0, y0
+                if w <= sx1 - sx0:
+                    nx0 = min(max(x0, sx0), sx1 - w)
+                if h <= sy1 - sy0:
+                    ny0 = min(max(y0, sy0), sy1 - h)
+                if (abs(nx0 - x0) > 0.5 or abs(ny0 - y0) > 0.5) and lan == 0 and pha == 0:
+                    self.may_sua.append({"lop": self.id, "sua": "vung_an_toan", "tu": [round(x0), round(y0)], "toi": [round(nx0), round(ny0)]})
+                x0, y0 = nx0, ny0
+                if not (hop_mat and self._de(x0, y0, w, h, hop_mat)):
+                    if lan > 0:
+                        self.may_sua.append({"lop": self.id, "sua": "thu", "ti_le": ti_le, "tu": 1.0, "toi": ti_le, "mo_ta": f"thu ×{ti_le} để không che mặt"})
+                    xong = True
+                    break
+                cu = {"xuong": (x0, hop_mat[3] + 4), "len": (x0, hop_mat[1] - h - 4), "phai": (hop_mat[2] + 4, y0), "trai": (hop_mat[0] - w - 4, y0)}
+                cu = [(abs(cx - x0) + abs(cy - y0), ten, cx, cy) for ten, (cx, cy) in cu.items() if ten in hd
+                      and sx0 - 0.5 <= cx and cx + w <= sx1 + 0.5 and sy0 - 0.5 <= cy and cy + h <= sy1 + 0.5]
+                if cu:
+                    cu.sort()
+                    _, ten, cx, cy = cu[0]
+                    self.may_sua.append({"lop": self.id, "sua": "doi_khoi_mat", "huong": ten, "tu": [round(x0), round(y0)], "toi": [round(cx), round(cy)],
+                                         "mo_ta": f"dời {ten} khỏi mặt" + (f" (thu ×{ti_le})" if ti_le < 1 else "")
+                                                  + (" — phía neo không đủ chỗ nên dời sang phía khác" if pha > 0 else "")})
+                    x0, y0 = cx, cy
+                    xong = True
+                    break
+                # 1.2.21: có thu hay không và thu tới đâu do KÊNH quyết (quyet_dinh ne_mat.thu_toi; 1.0 = không thu, chỉ báo) — bước ×0.9
+                if lan == 0:
+                    thu_toi = float(self.quyet("ne_mat.thu_toi"))
+                    r = 1.0
+                    while r * 0.9 >= thu_toi - 1e-6 and r > thu_toi + 1e-6:
+                        r = round(r * 0.9, 4); cac_ti_le.append(r)
+                    if thu_toi < 1.0 - 1e-6 and (not cac_ti_le[1:] or cac_ti_le[-1] > thu_toi + 1e-6):
+                        cac_ti_le.append(round(thu_toi, 4))
+            if xong:
                 break
-            ti_le = cac_ti_le[lan]
-            self.ti_le = ti_le
-            w, h = self.kich_thuoc()
-            x0, y0 = px - ax * w, py - ay * h
-            # vùng an toàn: đẩy vào (nếu khối to hơn vùng thì căn theo cạnh gần anchor)
-            nx0, ny0 = x0, y0
-            if w <= sx1 - sx0:
-                nx0 = min(max(x0, sx0), sx1 - w)
-            if h <= sy1 - sy0:
-                ny0 = min(max(y0, sy0), sy1 - h)
-            if (abs(nx0 - x0) > 0.5 or abs(ny0 - y0) > 0.5) and lan == 0:
-                self.may_sua.append({"lop": self.id, "sua": "vung_an_toan", "tu": [round(x0), round(y0)], "toi": [round(nx0), round(ny0)]})
-            x0, y0 = nx0, ny0
-            if not (hop_mat and self._de(x0, y0, w, h, hop_mat)):
-                if lan > 0:
-                    self.may_sua.append({"lop": self.id, "sua": "thu", "ti_le": ti_le, "tu": 1.0, "toi": ti_le, "mo_ta": f"thu ×{ti_le} để không che mặt"})
-                break
-            cu = {"xuong": (x0, hop_mat[3] + 4), "len": (x0, hop_mat[1] - h - 4), "phai": (hop_mat[2] + 4, y0), "trai": (hop_mat[0] - w - 4, y0)}
-            cu = [(abs(cx - x0) + abs(cy - y0), ten, cx, cy) for ten, (cx, cy) in cu.items() if ten in huong_duoc
-                  and sx0 - 0.5 <= cx and cx + w <= sx1 + 0.5 and sy0 - 0.5 <= cy and cy + h <= sy1 + 0.5]
-            if cu:
-                cu.sort()
-                _, ten, cx, cy = cu[0]
-                self.may_sua.append({"lop": self.id, "sua": "doi_khoi_mat", "huong": ten, "tu": [round(x0), round(y0)], "toi": [round(cx), round(cy)],
-                                     "mo_ta": f"dời {ten} khỏi mặt" + (f" (thu ×{ti_le})" if ti_le < 1 else "")})
-                x0, y0 = cx, cy
-                break
-            # 1.2.21: có thu hay không và thu tới đâu do KÊNH quyết (quyet_dinh ne_mat.thu_toi; 1.0 = không thu, chỉ báo) — bước ×0.9
-            if lan == 0:
-                thu_toi = float(self.quyet("ne_mat.thu_toi"))
-                r = 1.0
-                while r * 0.9 >= thu_toi - 1e-6 and r > thu_toi + 1e-6:
-                    r = round(r * 0.9, 4); cac_ti_le.append(r)
-                if thu_toi < 1.0 - 1e-6 and (not cac_ti_le[1:] or cac_ti_le[-1] > thu_toi + 1e-6):
-                    cac_ti_le.append(round(thu_toi, 4))
-            if lan == len(cac_ti_le) - 1:
-                if ti_le < 1.0:                           # thu rồi vẫn đè → ĐẶT LẠI 1.0 (không để lớp bé đi vô ích), chỉ báo lỗi
-                    self.ti_le = 1.0
-                    w, h = self.kich_thuoc()
-                    x0, y0 = px - ax * w, py - ay * h
-                    if w <= sx1 - sx0:
-                        x0 = min(max(x0, sx0), sx1 - w)
-                    if h <= sy1 - sy0:
-                        y0 = min(max(y0, sy0), sy1 - h)
-                self.loi.append({"id": "de_mat", "lop": self.id, "t": self.t0,
-                                 "mo_ta": f"khối che mặt (mắt–cằm), không dời về phía neo được (đã thử thu tới ×{min(cac_ti_le):.2f} theo ne_mat.thu_toi) — đổi vi_tri (neo phía khác) hoặc bớt chữ"})
+            if pha < len(cac_pha) - 1:
+                continue                                  # thử phía khác của mặt
+            if self.ti_le < 1.0:                          # thu rồi vẫn đè → ĐẶT LẠI 1.0 (không để lớp bé đi vô ích), chỉ báo lỗi
+                self.ti_le = 1.0
+                w, h = self.kich_thuoc()
+                x0, y0 = px - ax * w, py - ay * h
+                if w <= sx1 - sx0:
+                    x0 = min(max(x0, sx0), sx1 - w)
+                if h <= sy1 - sy0:
+                    y0 = min(max(y0, sy0), sy1 - h)
+            self.loi.append({"id": "de_mat", "lop": self.id, "t": self.t0,
+                             "mo_ta": f"khối che mặt (mắt–cằm), không dời ra khỏi mặt được ở phía nào (đã thử thu tới ×{min(cac_ti_le):.2f} theo ne_mat.thu_toi) — đổi vi_tri / thu w,h, hoặc `ne_mat:false` nếu CỐ Ý đè"})
         return (x0, y0, w, h)
 
     @staticmethod
@@ -604,8 +817,12 @@ class Lop:
             le = self.le_noi_dung()
             bd = _anim.bien_do(self.anim, self.n_phan)
             so_le = float(self.anim.get("so_le") or 0) if self.n_phan > 1 else 0
-            mx = bd["x"] + bd["blur"] * 3 + (bd["scale"] - 1) * w / 2 + 2
-            my = bd["y"] + bd["blur"] * 3 + (bd["scale"] - 1) * h / 2 + 2
+            # G-15 (1.2.23): lề do scale + xoay phẳng tính theo HÌNH BAO thật của khối (cả lề nội dung) quanh điểm neo — đúng cách Lop.ve
+            # biến đổi (translate neo → rotate → scale). Trước: xoay không nới (góc bị cắt), scale nới (s−1)·w/2 như thể neo luôn ở tâm.
+            ax, ay = ANCHOR.get(self.vi_tri.get("anchor", "mc"), (0.5, 0.5))
+            gx, gy = _le_bien_doi(w, h, le, ax, ay, bd["scale"], float(bd.get("rot") or 0))
+            mx = bd["x"] + bd["blur"] * 3 + max((bd["scale"] - 1) * w / 2, gx) + 2
+            my = bd["y"] + bd["blur"] * 3 + max((bd["scale"] - 1) * h / 2, gy) + 2
             if bd.get("rot3d"):               # phối cảnh: cạnh gần phóng to → nới hộp
                 mx += w * 0.35 + 8; my += h * 0.35 + 8
             vet = _anim.vet_nhoe_toi_da(self.anim, self.ctx.fps)      # 1.2.20: nhoè theo hướng → vệt kéo ra ngoài khối
@@ -622,10 +839,18 @@ class Lop:
         return self._hop
 
     # ---- trạng thái
+    def _ease_tween(self, lt):
+        """G-04 (1.2.23): tween phụ đề (cụm đổi vị trí trượt từ chỗ cụm trước) dùng ease CHUYỂN VỊ của kênh — anim.keyframe_ease (quyet_dinh
+        anim, anim.day_du đã điền) — thay "out" hàn cứng. Thiếu → thieu_truong."""
+        e = (self.anim or {}).get("keyframe_ease")
+        if not e:
+            raise ThieuTruong("anim.keyframe_ease", "tween phụ đề dùng ease chuyển vị của kênh", self.id)
+        return _anim.ease(e, lt / self.tween[2])
+
     def trang_thai(self, lt):
         tt = _anim.trang_thai(self.anim, lt, self.dur)
         if self.tween and lt < self.tween[2]:
-            u = _anim.ease("out", lt / self.tween[2])
+            u = self._ease_tween(lt)
             tt["x"] += self.tween[0] * (1 - u); tt["y"] += self.tween[1] * (1 - u)
         return tt
 
@@ -686,6 +911,36 @@ class Lop:
         return numpy_bgra_tu_skia(out) if tra_bgra else numpy_tu_skia(out)
 
 
+def _le_bien_doi(w, h, le, ax, ay, scale=1.0, rot=0.0):
+    """G-15: khối w×h (cộng lề nội dung le) quay quanh điểm neo (ax·w, ay·h) mọi góc trong [−rot, rot] độ và phóng tới `scale` (≥ 1)
+    → (lề ngang, lề dọc) px cần nới thêm để hình bao vẫn nằm trong hộp sprite. Xét đủ hai đầu khoảng góc + các góc mà một đỉnh
+    chạm cực trị theo trục (hình bao chính xác, không lấy mẫu)."""
+    s = max(1.0, float(scale or 1.0))
+    r = math.radians(min(180.0, abs(float(rot or 0))))
+    px, py = ax * w, ay * h
+    goc = [(-le["trai"] - px, -le["tren"] - py), (w + le["phai"] - px, -le["tren"] - py),
+           (-le["trai"] - px, h + le["duoi"] - py), (w + le["phai"] - px, h + le["duoi"] - py)]
+    x0, x1 = min(c[0] for c in goc), max(c[0] for c in goc)
+    y0, y1 = min(c[1] for c in goc), max(c[1] for c in goc)
+    if s <= 1.0 + 1e-9 and r <= 1e-9:
+        return 0.0, 0.0
+    cac_goc = {-r, 0.0, r}
+    for cx, cy in goc:
+        phi = math.atan2(cy, cx)
+        for dich in (0.0, math.pi / 2, math.pi, -math.pi / 2, -math.pi, 3 * math.pi / 2):
+            t = dich - phi                     # góc quay làm đỉnh này nằm trên trục x / y
+            t = (t + math.pi) % (2 * math.pi) - math.pi
+            if -r <= t <= r:
+                cac_goc.add(t)
+    nx0 = ny0 = float("inf"); nx1 = ny1 = float("-inf")
+    for t in cac_goc:
+        c_, s_ = math.cos(t) * s, math.sin(t) * s
+        for cx, cy in goc:
+            X, Y = cx * c_ - cy * s_, cx * s_ + cy * c_
+            nx0, nx1, ny0, ny1 = min(nx0, X), max(nx1, X), min(ny0, Y), max(ny1, Y)
+    return max(0.0, x0 - nx0, nx1 - x1), max(0.0, y0 - ny0, ny1 - y1)
+
+
 def nhoe_theo_huong(img, dx, dy):
     """1.2.20: nhoè CHUYỂN ĐỘNG theo vectơ (dx, dy) px — nhân chập đường thẳng (box) dài |v| trên ảnh premul, giữ nguyên kích thước ảnh
     (hộp sprite đã nới sẵn). |v| < 1.5 px → trả nguyên (không tốn)."""
@@ -742,9 +997,11 @@ def _noi_3d(img, kd, ti_le=1.0):
     sau = int(round(float(n3.get("sau", 0) or 0) * ti_le))
     if sau <= 0:
         return img, 0, 0
-    goc = _m.radians(float(n3.get("goc", 45) or 0))
+    if n3.get("goc") is None or not n3.get("mau"):      # G-04 (1.2.23): góc/màu khối nổi do AI/kênh ghi (hop_dong + cong_thuc bắt buộc) — không còn 45°/đen
+        raise ThieuTruong("kieu_dang.noi_3d." + ("goc" if n3.get("goc") is None else "mau"), "chữ nổi khối phải ghi đủ sau (px), goc (độ), mau")
+    goc = _m.radians(float(n3["goc"]))
     ux, uy = _m.cos(goc), _m.sin(goc)
-    r_, g_, b_, a_ = _chu.mau(n3.get("mau"), (0, 0, 0, 170))
+    r_, g_, b_, a_ = _chu.mau(n3["mau"])
     m2 = _chu.mau(n3["mau2"], (r_, g_, b_, a_)) if n3.get("mau2") else None     # 1.2.20: màu cạnh XA (chuyển sắc gần→xa theo độ sâu)
     W_, H_ = img.width(), img.height()
     ox = int(_m.ceil(sau * max(0.0, -ux))); oy = int(_m.ceil(sau * max(0.0, -uy)))
@@ -783,7 +1040,8 @@ class LopChu(Lop):
         self.text = nd.get("text", "") if isinstance(nd, dict) else str(nd)
         # 1.2.21: kiểu dáng thiếu → quyet_dinh["chu"] (co/dam/dong/can/mau/vien/bong/font) — không còn mặc định trong máy
         self.kd = kd_tu_quyet(self.kd, ctx, "chu", lop=self.id)
-        self.kd["font"] = ctx.font_file(self.kd.get("font") or quyet(ctx, "chu.font", "tieu_de", lop=self.id))
+        self.kd["font"] = (self.kd["font_duong"] if _co_tep(self.kd.get("font_duong"))          # 1.4.2 (L04-1): font cong_thuc ĐÃ GIẢI
+                           else ctx.font_file(self.kd.get("font") or quyet(ctx, "chu.font", "tieu_de", lop=self.id)))
         self.tach = self.anim.get("tach") if self.anim.get("tach") in ("tu", "ky_tu") else None
         if (self.anim.get("vao") or {}).get("kieu") == "typewriter" and not self.tach:
             self.tach = "ky_tu"
@@ -841,7 +1099,7 @@ class LopChu(Lop):
             tt = dict(_anim.TRANG_THAI_GOC); tt["rot"], tt["blur"], tt["wipe"] = cu["rot"], cu["blur"], cu["wipe"]
             tt["rot_x"], tt["rot_y"] = cu.get("rot_x", 0.0), cu.get("rot_y", 0.0)
             if self.tween and lt < self.tween[2]:
-                u = _anim.ease("out", lt / self.tween[2]); tt["x"] += self.tween[0] * (1 - u); tt["y"] += self.tween[1] * (1 - u)
+                u = self._ease_tween(lt); tt["x"] += self.tween[0] * (1 - u); tt["y"] += self.tween[1] * (1 - u)
         return tt
 
     def noi_dung(self, lt):
@@ -881,7 +1139,8 @@ class LopKhoi(Lop):
             if not isinstance(d, dict) or not str(d.get("text") or "").strip():
                 continue
             kd = kd_tu_quyet(dict(d.get("kieu_dang") or {}), ctx, "chu", lop=self.id)     # 1.2.21: dòng thiếu co/dam/dong/can → quyet_dinh["chu"]
-            kd["font"] = ctx.font_file(kd.get("font") or quyet(ctx, "chu.font", "tieu_de", lop=self.id))
+            kd["font"] = (kd["font_duong"] if _co_tep(kd.get("font_duong"))                    # 1.4.2 (L04-1)
+                          else ctx.font_file(kd.get("font") or quyet(ctx, "chu.font", "tieu_de", lop=self.id)))
             kd.pop("rong_max", None)
             # 1.2.20: mỗi dòng có thể xoay (độ), lệch tuyệt đối dx/dy (px@1080), trễ vào riêng (tre, giây) và anim vào/ra riêng
             an_d = d.get("anim") if isinstance(d.get("anim"), dict) else (kd.pop("anim", None) if isinstance(kd.get("anim"), dict) else None)
@@ -1000,7 +1259,7 @@ class LopKhoi(Lop):
             tt = dict(_anim.TRANG_THAI_GOC); tt["rot"], tt["blur"], tt["wipe"] = cu["rot"], cu["blur"], cu["wipe"]
             tt["rot_x"], tt["rot_y"] = cu.get("rot_x", 0.0), cu.get("rot_y", 0.0)
             if self.tween and lt < self.tween[2]:
-                u = _anim.ease("out", lt / self.tween[2]); tt["x"] += self.tween[0] * (1 - u); tt["y"] += self.tween[1] * (1 - u)
+                u = self._ease_tween(lt); tt["x"] += self.tween[0] * (1 - u); tt["y"] += self.tween[1] * (1 - u)
         return tt
 
     def noi_dung(self, lt):
@@ -1088,7 +1347,8 @@ class LopThe(Lop):
         for k in ("vien", "bong", "gradient"):                     # viền/bóng chữ thẻ: the.chu.<k> (tuỳ chọn), không lấy của chữ tiêu đề
             self.kd_chu.setdefault(k, quyet(ctx, "the.chu." + k, None, lop=self.id))
         self.kd_chu = kd_tu_quyet(self.kd_chu, ctx, "chu", lop=self.id)      # dong/can còn thiếu → chu.dong/chu.can
-        self.kd_chu["font"] = ctx.font_file(self.kd_chu["font"])
+        self.kd_chu["font"] = (self.kd_chu["font_duong"] if _co_tep(self.kd_chu.get("font_duong"))     # 1.4.2 (L04-1)
+                               else ctx.font_file(self.kd_chu["font"]))
         self.kd_chu.pop("nen", None)
         d = kd["dem"]; d = [d, d] if isinstance(d, (int, float)) else d
         self.dem = (float(d[0]), float(d[1]))
@@ -1230,16 +1490,7 @@ class LopHinh(Lop):
         ox, oy = le["trai"], le["tren"]
         rect = skia.Rect.MakeXYWH(ox, oy, w, h)
         bo = float(self.kd.get("bo", 0)); rr = skia.RRect.MakeRectXY(rect, bo, bo)
-        bong = None
-        if self.kd.get("bong"):
-            surf = skia.Surface(max(IW, 1), max(IH, 1)); c = surf.getCanvas(); c.clear(skia.Color4f(0, 0, 0, 0))
-            for b in self.kd.get("bong") or []:
-                mo = float(b.get("mo", 0)); lp = skia.Paint()
-                if mo > 0:
-                    lp.setImageFilter(skia.ImageFilters.Blur(mo / 2, mo / 2))
-                c.saveLayer(None, lp); c.translate(float(b.get("x", 0)), float(b.get("y", 0)))
-                p = skia.Paint(AntiAlias=True); p.setColor(_chu.mau_skia(b.get("mau", "#0008"))); c.drawRRect(rr, p); c.restore()
-            bong = surf.makeImageSnapshot()
+        bong = self._ve_bong(IW, IH, rr)
         src = None
         if self._src is not None:
             zmax = max([1.0] + [float(z) for z in (self.kb or {}).get("z", [1.0])])
@@ -1250,6 +1501,26 @@ class LopHinh(Lop):
             src = (src, zmax)
         self._san = (IW, IH, ox, oy, rr, bong, src)
         return self._san
+
+    def _ve_bong(self, IW, IH, rr):
+        """lớp bóng tĩnh của khối bo góc rr (ảnh và video dùng chung) → skia.Image hoặc None"""
+        if not self.kd.get("bong"):
+            return None
+        surf = skia.Surface(max(IW, 1), max(IH, 1)); c = surf.getCanvas(); c.clear(skia.Color4f(0, 0, 0, 0))
+        for i, b in enumerate(self.kd.get("bong") or []):
+            mo = float(b.get("mo", 0)); lp = skia.Paint()
+            if mo > 0:
+                lp.setImageFilter(skia.ImageFilters.Blur(mo / 2, mo / 2))
+            c.saveLayer(None, lp); c.translate(float(b.get("x", 0)), float(b.get("y", 0)))
+            p = skia.Paint(AntiAlias=True); p.setColor(_chu.mau_skia(self._mau_bat_buoc(b, "kieu_dang.bong[%d].mau" % i))); c.drawRRect(rr, p); c.restore()
+        return surf.makeImageSnapshot()
+
+    def _mau_bat_buoc(self, d, duong):
+        """G-04 (1.2.23): màu bóng/viền do AI/kênh ghi (hop_dong + cong_thuc bắt buộc) — không còn màu máy tự đặt; thiếu → thieu_truong"""
+        m = (d or {}).get("mau")
+        if not m:
+            raise ThieuTruong(duong, "bóng/viền phải ghi mau", self.id)
+        return m
 
     def noi_dung(self, lt):
         key = round(lt * self.ctx.fps) if self.kb else 0
@@ -1273,7 +1544,7 @@ class LopHinh(Lop):
             c.restore()
         v = self.kd.get("vien")
         if v and float(v.get("w", 0)) > 0:
-            p = skia.Paint(AntiAlias=True); p.setStyle(skia.Paint.kStroke_Style); p.setStrokeWidth(float(v["w"])); p.setColor(_chu.mau_skia(v.get("mau", "#fff")))
+            p = skia.Paint(AntiAlias=True); p.setStyle(skia.Paint.kStroke_Style); p.setStrokeWidth(float(v["w"])); p.setColor(_chu.mau_skia(self._mau_bat_buoc(v, "kieu_dang.vien.mau")))
             c.drawRRect(rr, p)
         r = (surf.makeImageSnapshot(), (ox, oy))
         if len(self._cache) > 8:
@@ -1301,10 +1572,18 @@ class LopVideo(LopHinh):
         self.lap = bool(self.kd.get("lap", False))
         self.info = chung.ffprobe(self.src) if self.src else None
         if not self.info:
-            self.loi.append({"id": "tai_nguyen_khong_co", "lop": self.id, "t": self.t0, "mo_ta": "không đọc được video: %s" % nd})
+            ly = None                                     # T2-13 (đợt 2): kèm lý do ffprobe (hết giờ / tệp chỉ trên mây / không phải video)
+            if self.src:
+                try:
+                    ly = chung.ly_do_ffprobe(self.src)
+                except Exception:
+                    ly = None
+            self.loi.append({"id": "tai_nguyen_khong_co", "lop": self.id, "t": self.t0,
+                             "mo_ta": "không đọc được video: %s" % nd + (" — " + str(ly)[:240] if ly else "")})
         self._src = None
         self._proc = None; self._idx = -1; self._khung = {}; self._size = None
         self._cache = {}
+        self._ss = 0.0; self._treo = False
 
     def kich_thuoc(self):
         W, H = self.ctx.W, self.ctx.H
@@ -1327,34 +1606,81 @@ class LopVideo(LopHinh):
         loc = loc_mau_vao(self.info)                          # 1.2.21 (§1f): nguồn phụ 10-bit/HDR → yuv420p/bt709 TRƯỚC scale (hết bạc màu)
         vf = (loc + "," if loc else "") + f"setpts=(PTS-STARTPTS)/{self.toc_do:.5f},fps={self.ctx.fps},scale={w}:{h}:force_original_aspect_ratio={fit}:flags=bicubic"
         vf += f",crop={w}:{h}" if self.fit == "cover" else f",pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0"
+        vf += self._loc_lut()
         ss = self.a + bat_dau_idx / self.ctx.fps * self.toc_do
         lap = []
         if self.lap and self.info and self.info.get("dur"):
             ss = ss % float(self.info["dur"]); lap = ["-stream_loop", "-1"]
-        cmd = [chung.duong("ffmpeg"), "-v", "error"] + lap + ["-ss", "%.4f" % ss, "-i", self.src, "-vf", vf, "-colorspace", "bt709",
-                                                            "-f", "rawvideo", "-pix_fmt", "bgra", "-"]
-        self._proc = chung.popen(cmd, stdout=subprocess.PIPE)
+        cmd = [chung.duong("ffmpeg"), "-v", "error", "-nostdin"] + lap + ["-ss", "%.4f" % ss, "-i", self.src, "-vf", vf, "-colorspace", "bt709",
+                                                                       "-f", "rawvideo", "-pix_fmt", "bgra", "-"]
+        self._ss = ss
+        self._proc = _Ong(cmd, w * h * 4)                    # T3-04 (đợt 2): ống có canh đứng im + stderr + mã thoát + đếm khung
         self._idx = bat_dau_idx - 1
+        self._het_idx = None
+
+    def _loc_lut(self):
+        """1.2.24: LUT màu kênh (ctx.lut_lop từ mau_video) cho khung lớp video — khi lớp ap_mau, hoặc kênh bật «áp cho cả lớp video»
+        và lớp không tắt (ap_mau false). Ảnh tĩnh không nhận (như đường trực tiếp). → chuỗi ",lut3d…" | ""."""
+        ll = getattr(self.ctx, "lut_lop", None)
+        ap = self.spec.get("ap_mau") if isinstance(self.spec.get("ap_mau"), bool) else None
+        if not ll or not (ap is True or (ap is None and ll.get("ap"))) or not self.src:
+            return ""
+        if str(self.src).lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")):
+            return ""
+        d = os.path.abspath(ll["duong"]).replace("\\", "/").replace(":", "\\:").replace("'", "'\\''")
+        f = f"lut3d=file='{d}':interp=tetrahedral"
+        cd = float(ll.get("cd", 1.0))
+        return ("," + f) if cd >= 0.999 else f",split=2[lg0][lg1];[lg1]{f}[lg2];[lg0][lg2]blend=all_mode=normal:all_opacity={cd:.3f}"
 
     def _dong(self):
         if self._proc:
             try:
-                self._proc.stdout.close(); self._proc.kill()
+                self._proc.dong()
             except Exception:
                 pass
             self._proc = None
 
+    def _bao_het(self):
+        """T3-04 (đợt 2): ống vừa hết — hết tệp THẬT (mã 0, đủ khung theo thời lượng hình) → video_ngan_hon_lop (AI chọn lap / rút t1);
+        hỏng (treo / mã ≠ 0 / cụt: ổ USB bị rút, tệp hỏng đuôi, giải mã chết) → video_doc_loi nêu tệp + lý do (trước: báo nhầm là
+        video_ngan_hon_lop hoặc chờ vô hạn). Mỗi loại ghi một lần."""
+        ly = self._proc.ly_do(self.info, self.ctx.fps / self.toc_do, self._ss, lap=bool(self.lap and self.info and self.info.get("dur")))
+        t_het = self.t0 + max(0, self._idx + 1) / self.ctx.fps
+        if ly:
+            self._treo = self._treo or self._proc.doc.treo is not None
+            try:
+                chung.log(getattr(self.ctx, "du_an", None), f"lớp {self.id}: đọc video `{self.src}` hỏng ở giây {t_het:.2f}: {ly}")
+            except Exception:
+                pass
+            if not any(l.get("id") == "video_doc_loi" for l in self.loi):
+                self.loi.append({"id": "video_doc_loi", "lop": self.id, "t": round(t_het, 3), "tep": self.src,
+                                 "mo_ta": f"không đọc tiếp được video `{os.path.basename(str(self.src))}` từ giây {t_het:.2f} của thành phẩm: {ly} — "
+                                          "phần sau của lớp trống. Kiểm tra tệp còn trên máy / ổ còn cắm, hoặc chọn tệp khác"})
+            return
+        if not any(l.get("id") == "video_ngan_hon_lop" for l in self.loi):
+            self.loi.append({"id": "video_ngan_hon_lop", "lop": self.id, "t": round(t_het, 3),
+                             "mo_ta": f"video hết (không đọc thêm được khung) ở giây {t_het:.2f} của thành phẩm nhưng lớp kéo tới {self.t1:.2f} — phần sau trống. "
+                                      "Đặt kieu_dang.lap=true hoặc rút t1 (hoặc đổi a/toc_do)"})
+
     def _khung_tai(self, idx):
+        """khung idx (BGRA, cỡ hộp) đọc tuần tự qua ffmpeg pipe. G-01 (1.2.23): hết tệp (clip ngắn hơn lớp, không lặp) → nhớ mốc hết
+        (_het_idx), các khung SAU đó trả trong suốt NGAY (như đường ffmpeg trực tiếp eof_action=pass) — trước: mỗi khung mở lại một ffmpeg
+        seek quá cuối tệp (~120 tiến trình cho 4 s) — và ghi lỗi video_ngan_hon_lop một lần cho AI (chọn lap hoặc rút t1)."""
         if idx in self._khung:
             return self._khung[idx]
+        het = getattr(self, "_het_idx", None)
+        if (het is not None and idx > het or self._treo) and self._size is not None:
+            return np.zeros((self._size[1], self._size[0], 4), np.uint8)    # T3-04: tệp đã treo → không mở lại (mỗi khung lại chờ im_toi_da)
         if self._proc is None or idx < self._idx or idx > self._idx + 60:
             self._mo(idx)
         w, h = self._size
         n = w * h * 4
         while self._idx < idx:
-            buf = self._proc.stdout.read(n)
-            if len(buf) < n:
+            buf = self._proc.lay()
+            if buf is None or len(buf) < n:
+                self._bao_het()
                 self._dong()
+                self._het_idx = self._idx
                 break
             self._idx += 1
             if self._idx == idx:
@@ -1376,13 +1702,18 @@ class LopVideo(LopHinh):
         surf = skia.Surface(IW, IH); c = surf.getCanvas(); c.clear(skia.Color4f(0, 0, 0, 0))
         ox, oy = le["trai"], le["tren"]
         rect = skia.Rect.MakeXYWH(ox, oy, w, h); bo = float(self.kd.get("bo", 0)); rr = skia.RRect.MakeRectXY(rect, bo, bo)
+        if self.kd.get("bong"):          # G-03 (1.2.23): video bo/bóng đi đường sprite — trước đây bóng được nới lề nhưng không vẽ
+            if getattr(self, "_bong", None) is None or self._bong[0] != (IW, IH):
+                self._bong = ((IW, IH), self._ve_bong(IW, IH, rr))
+            if self._bong[1] is not None:
+                c.drawImage(self._bong[1], 0, 0, _SAMP_NONE)
         if self.info:
             fr = self._khung_tai(idx)
             img = anh_skia_tu_numpy(fr, bgra=True)
             c.save(); c.clipRRect(rr, True); c.drawImage(img, ox, oy, _SAMP_NONE); c.restore()
         v = self.kd.get("vien")
         if v and float(v.get("w", 0)) > 0:
-            p = skia.Paint(AntiAlias=True); p.setStyle(skia.Paint.kStroke_Style); p.setStrokeWidth(float(v["w"])); p.setColor(_chu.mau_skia(v.get("mau", "#fff")))
+            p = skia.Paint(AntiAlias=True); p.setStyle(skia.Paint.kStroke_Style); p.setStrokeWidth(float(v["w"])); p.setColor(_chu.mau_skia(self._mau_bat_buoc(v, "kieu_dang.vien.mau")))
             c.drawRRect(rr, p)
         r = (surf.makeImageSnapshot(), (ox, oy))
         self._cache = {idx: r}
@@ -1415,9 +1746,26 @@ class LopDuong(Lop):
             kd["mau"] = (getattr(ctx, "pc", None) or {}).get("mau_nhan") or quyet(ctx, "bang_mau.nhan", lop=self.id)
         self.kd = kd
         self.w = float(kd["w"]); self.ve_giay = float(kd["ve"])
+        self.mui_ten = self._mui_ten(kd, ctx) if self.loai == "mui_ten" else None
         self.vi_tri = {"anchor": "tl", "x": 0, "y": 0, "so_voi": "khung"}
         self.spec["ne_mat"] = False
         self._cache = {}
+
+    def _mui_ten(self, kd, ctx):
+        """G-04 (1.2.23): đầu mũi tên là lựa chọn của AI/kênh — kieu_dang.mui_ten → quyết định duong.mui_ten {dai (× độ dày nét, 0..20),
+        goc (nửa góc mở, độ, 5..80)}; thiếu/sai → ThieuTruong (trước: hàn w×3, ±0,5 rad). → (dài px, nửa góc rad)"""
+        mt = kd.get("mui_ten") if isinstance(kd.get("mui_ten"), dict) else None
+        if mt is None:
+            mt = quyet(ctx, "duong.mui_ten", lop=self.id)
+        if not isinstance(mt, dict):
+            raise ThieuTruong("kieu_dang.mui_ten", "đầu mũi tên {dai: số 0..20 (× độ dày nét), goc: số 5..80 (nửa góc mở, độ)}", self.id)
+        ra = []
+        for k, lo, hi, goi_y in (("dai", 0.0, 20.0, "× độ dày nét, 0..20"), ("goc", 5.0, 80.0, "nửa góc mở (độ), 5..80")):
+            v = mt.get(k)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                raise ThieuTruong(f"kieu_dang.mui_ten.{k}", f"số {goi_y}", self.id)
+            ra.append(max(lo, min(hi, float(v))))
+        return ra[0] * self.w, math.radians(ra[1])
 
     def _bbox(self):
         x0, y0 = min(self.p0[0], self.p1[0]), min(self.p0[1], self.p1[1])
@@ -1433,7 +1781,7 @@ class LopDuong(Lop):
         _, _, w, h = self._bbox(); return (w, h)
 
     def le_noi_dung(self):
-        m = self.w * 3 + 4
+        m = max(self.w, self.mui_ten[0] if self.mui_ten else 0.0) + self.w + 4      # lề vật lý: nét + đầu mũi tên không bị cắt
         return {"trai": m, "phai": m, "tren": m, "duoi": m}
 
     def _path(self):
@@ -1443,16 +1791,13 @@ class LopDuong(Lop):
             p.moveTo(self.p0[0] - x0, self.p0[1] - y0); p.lineTo(self.p1[0] - x0, self.p1[1] - y0)
         elif self.loai == "khung":
             p.addRect(skia.Rect.MakeXYWH(self.w / 2, self.w / 2, w - self.w, h - self.w))
-        else:  # khoanh: elip vẽ tay (lệch nhẹ, vòng 1.08)
-            cx, cy = w / 2, h / 2; rx, ry = (w - 4 * self.w) / 2, (h - 4 * self.w) / 2
-            n = 48; pts = []
-            for i in range(n + 5):
-                a = -math.pi / 2 + 2 * math.pi * 1.08 * i / n
-                j = 1 + 0.03 * math.sin(a * 3)
-                pts.append((cx + rx * j * math.cos(a) + self.w * 0.5 * math.sin(a * 2), cy + ry * j * math.sin(a)))
-            p.moveTo(*pts[0])
-            for q in pts[1:]:
-                p.lineTo(*q)
+        else:  # khoanh: elip nội tiếp hộp tu–den (một vòng kín, bắt đầu ở đỉnh). G-04 (1.2.23): bỏ nét "vẽ tay" rung/lệch/vòng 1.08 của máy
+            cx, cy = w / 2, h / 2; rx, ry = max(0.5, (w - 4 * self.w) / 2), max(0.5, (h - 4 * self.w) / 2)
+            n = 96
+            p.moveTo(cx, cy - ry)
+            for i in range(1, n + 1):
+                a = -math.pi / 2 + 2 * math.pi * i / n
+                p.lineTo(cx + rx * math.cos(a), cy + ry * math.sin(a))
         return p
 
     def khoa_noi_dung(self, lt):
@@ -1477,14 +1822,15 @@ class LopDuong(Lop):
         elif u > 0:
             pm.getSegment(0, L * _anim.ease(self.kd["ease"], u), seg, True)
         c.drawPath(seg, p)
-        if self.loai == "mui_ten" and u > 0.5:
+        if self.loai == "mui_ten" and u > 0.5 and self.mui_ten[0] > 0:
             x0, y0, _, _ = self._bbox()
             ex, ey = self.p1[0] - x0, self.p1[1] - y0
             ang = math.atan2(self.p1[1] - self.p0[1], self.p1[0] - self.p0[0])
-            k = self.w * 3 * min(1.0, (u - 0.5) * 2)
+            dai_mt, goc_mt = self.mui_ten
+            k = dai_mt * min(1.0, (u - 0.5) * 2)
             head = skia.Path()
-            head.moveTo(ex - k * math.cos(ang - 0.5), ey - k * math.sin(ang - 0.5)); head.lineTo(ex, ey)
-            head.lineTo(ex - k * math.cos(ang + 0.5), ey - k * math.sin(ang + 0.5))
+            head.moveTo(ex - k * math.cos(ang - goc_mt), ey - k * math.sin(ang - goc_mt)); head.lineTo(ex, ey)
+            head.lineTo(ex - k * math.cos(ang + goc_mt), ey - k * math.sin(ang + goc_mt))
             c.drawPath(head, p)
         r = (surf.makeImageSnapshot(), (le["trai"], le["tren"]))
         self._cache[key] = r
@@ -1492,22 +1838,187 @@ class LopDuong(Lop):
 
 
 # ======================================================================== py ====
+_MA_THO_PY = r'''
+import os, sys, pickle, struct, traceback, importlib.util
+v3, tep = sys.argv[1], sys.argv[2]
+ra = os.fdopen(os.dup(1), "wb")                 # kênh trả lời riêng — print() của mã AI không làm hỏng giao thức
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+vao = sys.stdin.buffer
+sys.path.insert(0, v3)
+def gui(o):
+    b = pickle.dumps(o, protocol=4)
+    ra.write(struct.pack("<Q", len(b))); ra.write(b); ra.flush()
+def nhan():
+    h = vao.read(8)
+    if len(h) < 8:
+        return None
+    n = struct.unpack("<Q", h)[0]
+    return pickle.loads(vao.read(n))
+try:
+    msg = nhan()
+    from dung import lop as L, chu as C
+    import numpy as np
+    ctx_d = msg[1]
+    phu = msg[2] if len(msg) > 2 else {}
+    class _Kho:                                 # như _KhoStub của dung.py: id kho → kho.tim.lay (nạp lười khi mã AI hỏi)
+        def lay(self, id_):
+            from kho import tim as _t
+            return _t.lay(id_)
+    ctx = L.Ctx.tu_dict(ctx_d, kho=_Kho() if phu.get("co_kho") else None)
+    C.GIAI_FONT = lambda ten: (ctx_d.get("font") or {}).get(ten)   # font KÊNH như tiến trình dựng (dung.py) — không rơi về font mặc định
+    sp = importlib.util.spec_from_file_location("lop_rieng", tep)
+    m = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(m)
+    if not hasattr(m, "ve"):
+        gui(("loi", "thiếu hàm ve(t, W, H, ctx)"))
+        sys.exit(0)
+    gui(("san", None))
+except BaseException:
+    gui(("loi", traceback.format_exc()[-1500:]))
+    sys.exit(0)
+while True:
+    msg = nhan()
+    if msg is None or msg[0] == "dung":
+        break
+    try:
+        a = np.ascontiguousarray(np.asarray(m.ve(msg[1], msg[2], msg[3], ctx), np.uint8))
+        gui(("ok", a))
+    except BaseException:
+        gui(("loi", traceback.format_exc()[-1500:]))
+'''
+
+
+def _giet_cay(p):
+    """giết tiến trình con và mọi tiến trình cháu (venv python.exe trên Windows là trình phóng: giết nó không giết python thật)"""
+    if p is None or p.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, timeout=15, creationflags=0x08000000)
+        else:
+            import signal
+            os.killpg(p.pid, signal.SIGKILL)
+    except Exception:
+        pass
+    try:
+        p.kill()
+        p.wait(timeout=10)
+    except Exception:
+        pass
+
+
+class _ThoPy:
+    """T3-02 (1.2.23): tiến trình con riêng chạy mã lớp py của AI (import + ve()) — tiến trình dựng chỉ gửi (t, w, h) và chờ có HẠN.
+    Giao thức: khung 8 byte độ dài + pickle qua stdin/stdout của con."""
+
+    def __init__(self, tep, ctx_d, co_kho=False):
+        import queue
+        cmd = [sys.executable, "-c", _MA_THO_PY, os.path.dirname(os.path.dirname(os.path.abspath(__file__))), tep]
+        e = dict(os.environ); e.setdefault("PYTHONUTF8", "1"); e.setdefault("PYTHONIOENCODING", "utf-8")
+        kw = {"creationflags": 0x08000000} if os.name == "nt" else {"start_new_session": True}
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=e,
+                                  cwd=os.path.dirname(tep) or None, **kw)
+        self.q = queue.Queue()
+        threading.Thread(target=self._doc, daemon=True).start()
+        self._gui(("mo", ctx_d, {"co_kho": bool(co_kho)}))
+
+    def _doc(self):
+        import pickle, struct
+        try:
+            f = self.p.stdout
+            while True:
+                h = f.read(8)
+                if len(h) < 8:
+                    break
+                n = struct.unpack("<Q", h)[0]
+                b = f.read(n)
+                if len(b) < n:
+                    break
+                self.q.put(pickle.loads(b))
+        except Exception as ex:
+            self.q.put(("loi", f"đọc kết quả lớp py lỗi: {ex}"))
+        self.q.put(None)
+
+    def _gui(self, o):
+        import pickle, struct
+        b = pickle.dumps(o, protocol=4)
+        self.p.stdin.write(struct.pack("<Q", len(b)) + b)
+        self.p.stdin.flush()
+
+    def cho(self, han):
+        """→ thông điệp kế tiếp; quá han giây → TimeoutError; con chết → ("chet", None)"""
+        import queue
+        try:
+            r = self.q.get(timeout=max(0.1, han))
+        except queue.Empty:
+            raise TimeoutError(han)
+        return r if r is not None else ("chet", None)
+
+    def hoi(self, lt, w, h, han):
+        self._gui(("ve", float(lt), int(w), int(h)))
+        return self.cho(han)
+
+    def dong(self):
+        try:
+            if self.p.poll() is None:
+                self._gui(("dung",))
+                self.p.wait(timeout=3)
+        except Exception:
+            pass
+        _giet_cay(self.p)
+        for f in (self.p.stdin, self.p.stdout):
+            try:
+                f.close()
+            except Exception:
+                pass
+
+
+def _so_cau_hinh(khoa, mac_dinh):
+    try:
+        v = float(chung.cau_hinh().get(khoa) or mac_dinh)
+        return v if v > 0 else float(mac_dinh)
+    except Exception:
+        return float(mac_dinh)
+
+
 class LopPy(Lop):
-    """file Python do AI viết trong du_an/lop-rieng/: ve(t, W, H, ctx) -> numpy RGBA (h,w,4) thẳng, kích thước hộp"""
+    """file Python do AI viết trong du_an/lop-rieng/: ve(t, W, H, ctx) -> numpy RGBA (h,w,4) thẳng, kích thước hộp.
+    T3-02 (1.2.23): mã của AI KHÔNG chạy trong tiến trình dựng nữa — import + ve() chạy trong tiến trình con (_ThoPy) với hạn mỗi khung
+    (cau-hinh lop_py_khung_toi_da_giay, mặc định 20 s; lần đầu gồm import: lop_py_mo_toi_da_giay 90 s) và hạn cả lớp (lop_py_toi_da_giay,
+    1200 s). Quá hạn / ve() ném lỗi / trả sai dạng → giết con, ghi lop.loi {"id": "lop_py_treo" | "lop_py_cham" | "lop_py_loi", lop, t},
+    phần còn lại của lớp trống, dựng TIẾP (trước: lặp vô hạn treo cả bước tới watchdog 45 phút, chạy lại treo đúng chỗ đó).
+    Sprite đã dựng (kể cả trống) được cache theo băm tệp py → chạy lại không treo lại; sửa tệp py thì vẽ lại.
+    Tiến trình con dựng lại môi trường như tiến trình dựng: ctx từ ctx.xuat(), chu.GIAI_FONT = bảng font KÊNH (ctx.font),
+    ctx.kho tra kho.tim.lay khi ctx dựng có kho — mã AI gọi chu.giai_font(vai) / ctx.tai_nguyen(id) ra đúng như cũ."""
     kieu = "py"
+    HAN_KHUNG = None                 # None → cau-hinh / mặc định (phép thử đặt số nhỏ)
+    HAN_MO = None
+    HAN_LOP = None
 
     def __init__(self, spec, ctx):
         super().__init__(spec, ctx)
         nd = spec.get("noi_dung") or {}
         f = nd.get("file", "")
         p = f if os.path.isabs(f) else os.path.join(ctx.du_an or "", f)
-        self.mod = None
+        self.tep = p
+        self.mod = None                  # (giữ tên cũ) True khi tệp đọc được và có hàm ve — mã KHÔNG chạy trong tiến trình này
+        self._tho = None; self._hong = False; self._giay_ve = 0.0; self._so_khung = 0
         try:
-            sp = importlib.util.spec_from_file_location("lop_rieng_" + hashlib.md5(p.encode()).hexdigest()[:8], p)
-            m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
-            if not hasattr(m, "ve"):
+            import ast
+            with open(p, "rb") as fh:
+                cay = ast.parse(fh.read(), filename=p)
+            co_ve = False
+            for n in cay.body:
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "ve":
+                    co_ve = True
+                elif isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "ve" for t in n.targets):
+                    co_ve = True
+                elif isinstance(n, (ast.Import, ast.ImportFrom)) and any((a.asname or a.name) == "ve" for a in n.names):
+                    co_ve = True
+            if not co_ve:
                 raise AttributeError("thiếu hàm ve(t, W, H, ctx)")
-            self.mod = m
+            self.mod = True
         except Exception as ex:
             self.loi.append({"id": "tai_nguyen_khong_co", "lop": self.id, "t": self.t0, "mo_ta": "lớp py lỗi: %s" % ex})
 
@@ -1518,14 +2029,66 @@ class LopPy(Lop):
     def khoa_noi_dung(self, lt):
         return round(lt * self.ctx.fps)
 
+    def _hu(self, id_, lt, mo_ta):
+        self._hong = True
+        self.loi.append({"id": id_, "lop": self.id, "t": round(self.t0 + float(lt), 3), "mo_ta": mo_ta})
+        chung.log(getattr(self.ctx, "du_an", None), f"lớp py {self.id}: {mo_ta.splitlines()[0][:300]}")
+        self.dong()
+
+    def dong(self):
+        if self._tho is not None:
+            tho, self._tho = self._tho, None
+            tho.dong()
+
+    def __del__(self):
+        try:
+            self.dong()
+        except Exception:
+            pass
+
     def noi_dung(self, lt):
         w, h = self.kich_thuoc(); w, h = int(round(w)), int(round(h))
-        if self.mod is None:
-            return skia.Surface(w, h).makeImageSnapshot(), (0, 0)
-        a = self.mod.ve(lt, w, h, self.ctx)
-        a = np.ascontiguousarray(np.asarray(a, np.uint8))
-        if a.ndim != 3 or a.shape[2] != 4:
-            raise ValueError("lớp py phải trả RGBA (h,w,4)")
+        trong = (skia.Surface(max(1, w), max(1, h)).makeImageSnapshot(), (0, 0))
+        if self.mod is None or self._hong:
+            return trong
+        han_khung = float(self.HAN_KHUNG or _so_cau_hinh("lop_py_khung_toi_da_giay", 20))
+        han_lop = float(self.HAN_LOP or _so_cau_hinh("lop_py_toi_da_giay", 1200))
+        t_bd = __import__("time").time()
+        try:
+            if self._tho is None:
+                han_mo = float(self.HAN_MO or _so_cau_hinh("lop_py_mo_toi_da_giay", 90))
+                self._tho = _ThoPy(self.tep, self.ctx.xuat(), co_kho=getattr(self.ctx, "kho", None) is not None)
+                try:
+                    r = self._tho.cho(han_mo)
+                except TimeoutError:
+                    self._hu("lop_py_treo", lt, f"lớp py `{os.path.basename(self.tep)}`: nạp tệp (mã cấp module, import) chạy quá {han_mo:.0f} s "
+                                                "(lặp vô hạn hoặc việc nặng ngoài hàm ve) → đã dừng, lớp để trống. Đưa việc nặng vào ve() hoặc bỏ vòng lặp ở cấp module")
+                    return trong
+                if r[0] != "san":
+                    self._hu("lop_py_loi", lt, f"lớp py không nạp được ({self.tep}): {r[1] or 'tiến trình con dừng'}")
+                    return trong
+                t_bd = __import__("time").time()
+            r = self._tho.hoi(lt, w, h, han_khung)
+        except TimeoutError as ex:
+            self._hu("lop_py_treo", lt, f"lớp py `{os.path.basename(self.tep)}`: ve(t={lt:.3f}) chạy quá {float(ex.args[0]):.0f} s (lặp vô hạn hoặc "
+                                        f"quá chậm) → đã dừng, phần còn lại của lớp để trống. Sửa ve() cho nhanh (vẽ trong hộp {w}×{h}, tránh vòng lặp "
+                                        f"theo từng điểm ảnh) rồi dựng lại")
+            return trong
+        except (OSError, ValueError) as ex:              # ống tới con đã đóng (con chết giữa chừng)
+            self._hu("lop_py_loi", lt, f"lớp py `{os.path.basename(self.tep)}`: tiến trình vẽ dừng bất thường ({ex})")
+            return trong
+        self._giay_ve += __import__("time").time() - t_bd; self._so_khung += 1
+        if r[0] != "ok":
+            self._hu("lop_py_loi", lt, f"lớp py `{os.path.basename(self.tep)}` lỗi ở t={lt:.3f}: {r[1] or 'tiến trình vẽ dừng bất thường'}")
+            return trong
+        a = r[1]
+        if getattr(a, "ndim", 0) != 3 or a.shape[2] != 4:
+            self._hu("lop_py_loi", lt, f"lớp py `{os.path.basename(self.tep)}`: ve() phải trả numpy RGBA (h, w, 4), nhận {getattr(a, 'shape', type(a).__name__)}")
+            return trong
+        if self._giay_ve > han_lop:
+            self._hu("lop_py_cham", lt, f"lớp py `{os.path.basename(self.tep)}` vẽ {self._so_khung} khung mất {self._giay_ve:.0f} s "
+                                        f"({self._giay_ve / self._so_khung:.2f} s/khung, vượt {han_lop:.0f} s cho cả lớp) → dừng, phần còn lại để trống. "
+                                        "Làm ve() nhanh hơn hoặc rút ngắn lớp")
         return anh_skia_tu_numpy(a), (0, 0)
 
 
@@ -1653,6 +2216,10 @@ def kd_tu_quyet(kd, ctx, goc="chu", lop=None):
     for k in ("vien", "bong", "nen", "gradient"):
         if k not in kd:
             kd[k] = quyet(ctx, goc + "." + k, None, lop=lop)
+    if kd.get("chong_mo_coi") is None:          # G-18 (đợt 2): chống mồ côi = lựa chọn của kênh (quyet_dinh <goc>.chong_mo_coi, tuỳ chọn);
+        v = quyet(ctx, goc + ".chong_mo_coi", None, lop=lop)      # không ghi = không can thiệp ngắt dòng (chu.bo_cuc ngắt tham lam thuần)
+        if isinstance(v, bool):
+            kd["chong_mo_coi"] = v
     return kd
 
 
@@ -1666,6 +2233,28 @@ def the_mau(spec):
         return (r or {}).get("the") or {}
     except Exception:
         return {}
+
+
+def che_lop_duoi_cua(spec):
+    """H-01/H-01b (đợt 2): lớp `mau` mà mẫu khai `che_lop_duoi=True` (vẽ khung ĐỤC từ c.nen(t): chuyển cảnh biến dạng, màn hình lồng,
+    làm tối ngoài có nhoè…) → True: engine phải cấp khung ĐÃ GHÉP các lớp z thấp hơn (dung._ghep_duoi), không phải base trần.
+    Thẻ khai `che_khi="<tham số>"` → chỉ che khi tham số đó > 0 (vd chop-trang phoi, lam-toi-ngoai mo); tham số rác → coi là che."""
+    the = the_mau(spec)
+    if the.get("che_lop_duoi") is not True:
+        return False
+    k = the.get("che_khi")
+    if not k:
+        return True
+    p = dict(the.get("mac_dinh") or {})
+    ts = (spec.get("noi_dung") or {}).get("tham_so")
+    p.update(ts if isinstance(ts, dict) else {})
+    v = p.get(k)
+    if v is None:
+        return False
+    try:
+        return float(str(v).replace(",", ".").strip().rstrip("px").strip()) > 0
+    except (TypeError, ValueError):
+        return True
 
 
 def lam_nen_cua(the, p):
@@ -1711,25 +2300,51 @@ def _anim_don_gian(anim):
     return True
 
 
+def _trang_tri(kd, anim=None, kieu="hinh"):
+    """lớp có bo góc / viền / bóng / (ảnh) ken_burns — đường ffmpeg trực tiếp không vẽ được (chỉ scale/crop/mờ vào-ra).
+    Video không có ken_burns (LopVideo bỏ kb) nên không xét ken_burns cho video."""
+    kd = kd or {}
+    try:
+        bo = float(kd.get("bo") or 0)
+    except (TypeError, ValueError):
+        bo = 0.0
+    kb = kieu != "video" and bool(kd.get("ken_burns") or (anim or {}).get("ken_burns"))
+    return bool(bo or kd.get("vien") or kd.get("bong") or kb)
+
+
 def la_truc_tiep(spec):
-    """video/ảnh dựng THẲNG bằng ffmpeg (không ra PNG từng khung): mọi lớp có hoa_tron ≠ normal; video thường không bo/viền/bóng và
-    anim chỉ mờ vào/ra. Nhanh hơn rất nhiều cho video toàn khung (nền động, ánh sáng, khói…)."""
+    """video/ảnh dựng THẲNG bằng ffmpeg (không ra PNG từng khung) khi anim chỉ mờ vào/ra và không bo/viền/bóng/ken_burns:
+    lớp hoà trộn (hoa_tron ≠ normal) ảnh/video, và video thường. Nhanh hơn rất nhiều cho video toàn khung (nền động, ánh sáng, khói…).
+    G-03 (1.2.23): lớp hoà trộn có anim khác mờ (slide/pop/keyframe/ken_burns…) hoặc bo/viền/bóng KHÔNG đi đường trực tiếp nữa (trước:
+    bỏ im lặng anim + trang trí) → dựng sprite như lớp thường, ghep.dung_khuc trộn sprite với nền theo hoa_tron (blend + alpha sprite)."""
     k = (spec or {}).get("kieu")
     if k not in ("video", "hinh") or spec.get("sau_nguoi"):
         return False
     kd = spec.get("kieu_dang") or {}
     ht = kd.get("hoa_tron")
+    don_gian = _anim_don_gian(spec.get("anim")) and not _trang_tri(kd, spec.get("anim"), k)
     if ht and ht != "normal":
-        return True
+        return don_gian
     if k == "video":
-        return _anim_don_gian(spec.get("anim")) and not float(kd.get("bo") or 0) and not kd.get("vien") and not kd.get("bong")
+        return don_gian
     return False
 
 
 def muc_truc_tiep(lop):
-    """Lop (video/hinh) → mô tả lớp trực tiếp cho ghep (toạ độ px đã giải vị trí)"""
+    """Lop (video/hinh) → mô tả lớp trực tiếp cho ghep (toạ độ px đã giải vị trí).
+    G-03 (1.2.23): anim THẬT của lớp (sau anim.day_du điền từ quyet_dinh — dung.py xét la_truc_tiep trên spec thô) có phần đường trực tiếp
+    không làm được → ghi lop.loi {"id": "truc_tiep_bo_anim"} (dung.py gom vào kiem.json) thay vì bỏ im lặng."""
     x0, y0, w, h = lop.khoi()
     an = lop.anim or {}                                  # đã qua anim.day_du → vao/ra là dict đủ kieu/dai
+    if not _anim_don_gian(an) or _trang_tri(lop.kd, an, lop.kieu):
+        if not any(l.get("id") == "truc_tiep_bo_anim" for l in lop.loi):
+            lop.loi.append({"id": "truc_tiep_bo_anim", "lop": lop.id, "t": lop.t0,
+                            "mo_ta": "lớp video/ảnh dựng thẳng bằng ffmpeg chỉ làm được mờ vào/ra — anim điền từ quyết định kênh "
+                                     f"(vào `{(an.get('vao') or {}).get('kieu') if isinstance(an.get('vao'), dict) else an.get('vao')}`, "
+                                     f"ra `{(an.get('ra') or {}).get('kieu') if isinstance(an.get('ra'), dict) else an.get('ra')}`"
+                                     f"{', keyframes' if an.get('keyframes') else ''}) KHÔNG được áp. Muốn có chuyển động: ghi rõ anim.vao/anim.ra "
+                                     "của lớp (khi đó lớp dựng bằng sprite); muốn dựng thẳng: ghi anim.vao/ra kiểu fade hoặc none"})
+    an = lop.anim or {}
     v = an.get("vao") if isinstance(an.get("vao"), dict) else {"kieu": an.get("vao") or "none", "dai": 0.0}
     r = an.get("ra") if isinstance(an.get("ra"), dict) else {"kieu": an.get("ra") or "none", "dai": 0.0}
     dv = float(v.get("dai") or 0) if v.get("kieu") == "fade" else 0.0
@@ -1744,7 +2359,8 @@ def muc_truc_tiep(lop):
             "lap": bool(kd.get("lap", False)), "toc_do": float(kd.get("toc_do", 1.0) or 1.0), "fit": kd.get("fit", "cover"),
             "x": round(x0, 2), "y": round(y0, 2), "w": round(w, 2), "h": round(h, 2), "t0": lop.t0, "t1": lop.t1,
             "hoa_tron": kd.get("hoa_tron") or "normal", "do_trong": float(kd.get("do_trong", 1.0) if kd.get("do_trong") is not None else 1.0),
-            "dv": min(dv, lop.dur / 2), "dr": min(dr, lop.dur / 2)}
+            "dv": min(dv, lop.dur / 2), "dr": min(dr, lop.dur / 2),
+            "ap_mau": (lop.spec.get("ap_mau") if isinstance(lop.spec.get("ap_mau"), bool) else None)}   # 1.2.24: lớp video nhận LUT kênh
 
 
 def nhan_px(spec, s):
@@ -1913,6 +2529,20 @@ def _che_nguoi(bgra, lop, lt, hop):
     return bgra
 
 
+def _tien_do_mac_dinh(du_an, t_bd, moi_giay=30.0):
+    """tien_do(id, i, n) mặc định: lớp vẽ quá moi_giay giây → mỗi moi_giay giây ghi một dòng "sprite <id>: i/n khung" vào nhat-ky.txt
+    (lớp nhanh không ghi gì) — nhật ký không im khi base đã xong mà sprite còn vẽ, và thấy được lớp nào chậm"""
+    import time as _t
+    nho = {"luc": t_bd}
+
+    def _ghi(lid, i, n):
+        bay = _t.time()
+        if bay - nho["luc"] >= moi_giay:
+            nho["luc"] = bay
+            chung.log(du_an, f"sprite {lid}: {i}/{n} khung · {bay - t_bd:.0f}s")
+    return _ghi
+
+
 def ket_xuat_sprite(lop, thu_muc, tien_do=None, nuong_mat_na=False):
     """vẽ từng khung fps trong [t0,t1], dedup → PNG + lop.ffconcat + meta.json. → meta dict.
     1.2.21 (B1): lớp `sau_nguoi` vẽ NHƯ LỚP THƯỜNG (dedup theo trạng thái lớp, không nhân mặt nạ, không khoá theo chỉ số khung) — người được
@@ -1921,40 +2551,64 @@ def ket_xuat_sprite(lop, thu_muc, tien_do=None, nuong_mat_na=False):
     fps = lop.ctx.fps
     n = max(1, int(round(lop.dur * fps)))
     hx0, hy0, hx1, hy1 = lop.hop()
+    # 1.2.24: chỉ GHI phần hộp nằm trong khung — lớp phóng to / bay vào có hộp lớn hơn khung nhiều lần (đo 17/11: 1998×3528 cho
+    # khung 1080×1920, 3,5 MB/PNG, 2 lớp = 570 MB đỉnh ổ đĩa) mà phần ngoài khung không bao giờ hiện. Vẽ vẫn trên hộp đầy đủ.
+    W_, H_ = int(getattr(lop.ctx, "W", 0) or 0), int(getattr(lop.ctx, "H", 0) or 0)
+    cx0, cy0, cx1, cy1 = hx0, hy0, hx1, hy1
+    if W_ > 0 and H_ > 0 and not nuong_mat_na:
+        cx0, cy0, cx1, cy1 = max(hx0, 0), max(hy0, 0), min(hx1, W_), min(hy1, H_)
+        if cx1 - cx0 < 2 or cy1 - cy0 < 2:                 # nằm hẳn ngoài khung: giữ 2×2 trong suốt ở góc hộp gần nhất
+            cx0, cy0 = min(max(hx0, 0), max(0, W_ - 2)), min(max(hy0, 0), max(0, H_ - 2))
+            cx1, cy1 = cx0 + 2, cy0 + 2
+    cat_hop = (cx0, cy0, cx1, cy1) != (hx0, hy0, hx1, hy1)
     sau_nguoi = bool(nuong_mat_na) and bool((lop.spec or {}).get("sau_nguoi"))
     t_bd = __import__("time").time()
+    if tien_do is None:              # T3-02 (1.2.23): lớp vẽ lâu → nhật ký có dòng sống (watchdog Studio nhìn nhat-ky.txt) + biết lớp nào chậm
+        tien_do = _tien_do_mac_dinh(getattr(lop.ctx, "du_an", None), t_bd)
     muc = []                         # [(file, số khung)]
     bam_file = {}                    # sha1 bytes → file
     khoa_truoc = object(); file_truoc = None; so_ve = 0
-    for i in range(n):
-        lt = i / fps
-        k = lop.khoa(lt)
-        if sau_nguoi:
-            k = (k, i)               # người cử động từng khung → không dedup theo trạng thái lớp (dedup theo nội dung PNG vẫn còn)
-        if k == khoa_truoc and file_truoc is not None:
-            muc[-1][1] += 1
-            continue
-        khoa_truoc = k
-        bgra = lop.ve(lt, tra_bgra=True)
-        if sau_nguoi:
-            bgra = _che_nguoi(bgra, lop, lt, (hx0, hy0, hx1, hy1))
-        so_ve += 1
-        ok, buf = cv2.imencode(".png", bgra, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-        b = buf.tobytes()
-        h = hashlib.sha1(b).hexdigest()[:16]
-        f = bam_file.get(h)
-        if f is None:
-            f = "k%05d.png" % len(bam_file)
-            with open(os.path.join(thu_muc, f), "wb") as fh:
-                fh.write(b)
-            bam_file[h] = f
-        if muc and muc[-1][0] == f:
-            muc[-1][1] += 1
-        else:
-            muc.append([f, 1])
-        file_truoc = f
-        if tien_do and i % 30 == 0:
-            tien_do(lop.id, i, n)
+    try:
+        for i in range(n):
+            lt = i / fps
+            k = lop.khoa(lt)
+            if sau_nguoi:
+                k = (k, i)           # người cử động từng khung → không dedup theo trạng thái lớp (dedup theo nội dung PNG vẫn còn)
+            if k == khoa_truoc and file_truoc is not None:
+                muc[-1][1] += 1
+                continue
+            khoa_truoc = k
+            bgra = lop.ve(lt, tra_bgra=True)
+            if sau_nguoi:
+                bgra = _che_nguoi(bgra, lop, lt, (hx0, hy0, hx1, hy1))
+            so_ve += 1
+            if cat_hop:
+                hb, wb = bgra.shape[:2]
+                bgra = bgra[max(0, cy0 - hy0):min(hb, cy1 - hy0), max(0, cx0 - hx0):min(wb, cx1 - hx0)]
+                if bgra.shape[0] < 1 or bgra.shape[1] < 1:
+                    bgra = np.zeros((2, 2, 4), np.uint8)
+            ok, buf = cv2.imencode(".png", bgra, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+            b = buf.tobytes()
+            h = hashlib.sha1(b).hexdigest()[:16]
+            f = bam_file.get(h)
+            if f is None:
+                f = "k%05d.png" % len(bam_file)
+                with open(os.path.join(thu_muc, f), "wb") as fh:
+                    fh.write(b)
+                bam_file[h] = f
+            if muc and muc[-1][0] == f:
+                muc[-1][1] += 1
+            else:
+                muc.append([f, 1])
+            file_truoc = f
+            if tien_do and i % 30 == 0:
+                tien_do(lop.id, i, n)
+    finally:
+        if isinstance(lop, LopPy):   # T3-02: đóng tiến trình vẽ con của lớp py ở mọi nhánh, kể cả khi lỗi
+            try:
+                lop.dong()
+            except Exception:
+                pass
     dong = ["ffconcat version 1.0"]
     for f, so in muc:
         dong.append("file '%s'" % f); dong.append("duration %.6f" % (so / fps))
@@ -1965,19 +2619,36 @@ def ket_xuat_sprite(lop, thu_muc, tien_do=None, nuong_mat_na=False):
         lop.ctx.dong_doc(lop)
     except Exception:
         pass
-    meta = {"id": lop.id, "kieu": lop.kieu, "concat": os.path.join(thu_muc, "lop.ffconcat"), "x": hx0, "y": hy0, "w": hx1 - hx0, "h": hy1 - hy0,
+    meta = {"id": lop.id, "kieu": lop.kieu, "concat": os.path.join(thu_muc, "lop.ffconcat"), "x": cx0, "y": cy0, "w": cx1 - cx0, "h": cy1 - cy0,
             "t0": lop.t0, "t1": lop.t1, "khung": n, "ve": so_ve, "png": len(bam_file), "khoi": [round(v, 1) for v in lop.khoi()],
             "may_sua": lop.may_sua + lop.ctx.may_sua, "loi": lop.loi, "giay": round(__import__("time").time() - t_bd, 2)}
+    if any(isinstance(l, dict) and l.get("id") == "video_doc_loi" for l in lop.loi):
+        meta["doc_loi"] = True           # T3-04 (đợt 2): khung vẽ từ tệp đọc HỎNG (treo / cụt / ổ rút) → lần dựng sau không dùng lại sprite này
+    ht = (lop.kd or {}).get("hoa_tron") if isinstance(lop.kd, dict) else None
+    if ht and ht != "normal":
+        meta["hoa_tron"] = ht            # G-03: sprite của lớp hoà trộn (anim/trang trí không đi đường trực tiếp được) → ghep trộn theo chế độ
     chung.ghi_json(os.path.join(thu_muc, "meta.json"), meta)
     return meta
 
 
 # ======================================================================== phụ đề ====
 def _tu_theo_cat(loi_json, cat):
-    """từ trong loi.json (giây gốc) → [{"w","a","b"}] giây thành phẩm theo cat"""
+    """từ trong loi.json (giây gốc) → [{"w","a","b"}] giây thành phẩm theo cat.
+    1.4.2 (L04-7): Whisper tiếng Việt (large-v3-turbo) không ra dấu câu nhưng loi.json có `cau` (ranh giới câu) → từ CUỐI mỗi câu mang
+    cờ "het_cau" để gom cụm ngắt đúng chỗ (trước: cụm vắt qua hai câu «token thì nguyên nhân vì sao»)."""
     tus = loi_json.get("tu") or []
+    het = []
+    for c in loi_json.get("cau") or []:
+        try:
+            het.append((int(c.get("src", 0)), float(c["b"])))
+        except (KeyError, TypeError, ValueError):
+            pass
+
+    def _het_cau(t):
+        b_, s_ = float(t["b"]), int(t.get("src", 0))
+        return any(s_ == s and abs(b_ - hb) <= 0.08 for s, hb in het)
     if not cat:
-        return [{"w": t["w"], "a": float(t["a"]), "b": float(t["b"])} for t in tus]
+        return [{"w": t["w"], "a": float(t["a"]), "b": float(t["b"]), "het_cau": _het_cau(t)} for t in tus]
     ra = []; off = 0.0
     for seg in cat:
         a, b = float(seg["a"]), float(seg["b"]); src = int(seg.get("src", 0))
@@ -1986,7 +2657,7 @@ def _tu_theo_cat(loi_json, cat):
                 continue
             m = (float(t["a"]) + float(t["b"])) / 2
             if a <= m < b:
-                ra.append({"w": t["w"], "a": off + max(float(t["a"]), a) - a, "b": off + min(float(t["b"]), b) - a})
+                ra.append({"w": t["w"], "a": off + max(float(t["a"]), a) - a, "b": off + min(float(t["b"]), b) - a, "het_cau": _het_cau(t)})
         off += b - a
     ra.sort(key=lambda t: t["a"])
     return ra
@@ -1995,10 +2666,41 @@ def _tu_theo_cat(loi_json, cat):
 _DAU_CUOI = ".!?;:…,"
 
 
-def gom_cum(tus, toi_da_chu=22, lang_ngat=0.5, che_do="cum"):
-    """gom từ thành cụm: ≤ toi_da_chu ký tự, ngắt ở dấu câu/khoảng lặng"""
+def _bo_hoa_giua_cau(tus):
+    """1.4.2 (V9-4): Whisper viết HOA chữ đầu mỗi đoạn nó tự chia (không phải đầu câu thật) → phụ đề «chưa có kênh Hoặc là».
+    Chỉ hạ chữ thường khi: từ đứng GIỮA câu (từ trước không kết câu/dấu câu), không viết hoa toàn bộ, và CHÍNH lời này dùng từ đó ở dạng
+    thường nhiều hơn dạng hoa (tên riêng — Claude, TikTok — luôn hoa trong lời nên giữ nguyên). Không dùng danh sách cố định."""
+    import collections
+    dem = collections.Counter()
+    for t in tus:
+        w = t["w"].strip()
+        if w:
+            dem[(w.lower(), w[:1].isupper())] += 1
+    ra = []
+    truoc = None
+    for t in tus:
+        w = t["w"].strip()
+        if (w and truoc is not None and w[:1].isupper() and not w.isupper() and not truoc.get("het_cau")
+                and truoc["w"].strip()[-1:] not in _DAU_CUOI and dem[(w.lower(), False)] > dem[(w.lower(), True)] - 1):
+            t = dict(t, w=t["w"].replace(w, w[:1].lower() + w[1:], 1))
+        ra.append(t)
+        if w:
+            truoc = t
+    return ra
+
+
+def gom_cum(tus, toi_da_chu=22, lang_ngat=0.5, che_do="cum", ngat_dau_cau=None, gop_mot_tu=None):
+    """gom từ thành cụm: ≤ toi_da_chu ký tự, ngắt ở dấu câu/khoảng lặng.
+    G-04 (1.2.23): ngat_dau_cau (0..1: cụm đã dài ≥ tỉ lệ × toi_da_chu thì ngắt ở dấu câu; 0 = luôn ngắt ở dấu câu) và gop_mot_tu (cụm 1 từ
+    ngay sau → nhập cụm trước nếu vừa) là quyết định của kênh (hop_dong phu_de.ngat_dau_cau / gop_mot_tu, cong_thuc bắt buộc khi che_do cum).
+    Đợt 2: bỏ luật cũ GOM_CUM_CU của máy — thiếu khi gom theo cụm → ThieuTruong (không còn ngắt theo gu 40 % / gộp cụm 1 từ của máy)."""
     if che_do == "tu":
         return [[t] for t in tus]
+    if ngat_dau_cau is None or isinstance(ngat_dau_cau, bool):
+        raise ThieuTruong("phu_de.ngat_dau_cau", "số 0..1: cụm đã dài ≥ tỉ lệ × toi_da_chu thì ngắt ở dấu câu (0 = luôn ngắt ở dấu câu)", "phu_de")
+    if not isinstance(gop_mot_tu, bool):
+        raise ThieuTruong("phu_de.gop_mot_tu", "true|false: cụm 1 từ ngay sau nhập vào cụm trước khi vừa", "phu_de")
+    ngat_dau_cau = max(0.0, min(1.0, float(ngat_dau_cau)))
     cum = []; hien = []
     for t in tus:
         w = t["w"].strip()
@@ -2008,14 +2710,14 @@ def gom_cum(tus, toi_da_chu=22, lang_ngat=0.5, che_do="cum"):
         if hien and (dai > toi_da_chu or t["a"] - hien[-1]["b"] > lang_ngat):
             cum.append(hien); hien = []
         hien.append(t)
-        if w[-1] in _DAU_CUOI and len(" ".join(x["w"] for x in hien)) >= toi_da_chu * 0.4:
+        if (w[-1] in _DAU_CUOI or t.get("het_cau")) and len(" ".join(x["w"] for x in hien)) >= toi_da_chu * ngat_dau_cau:
             cum.append(hien); hien = []
     if hien:
         cum.append(hien)
     # cụm 1 từ rất ngắn phía sau → nhập vào cụm trước nếu vẫn vừa
     ra = []
     for c in cum:
-        if ra and len(c) == 1 and len(" ".join(x["w"] for x in ra[-1])) + 1 + len(c[0]["w"]) <= toi_da_chu and c[0]["a"] - ra[-1][-1]["b"] <= lang_ngat:
+        if gop_mot_tu and ra and len(c) == 1 and len(" ".join(x["w"] for x in ra[-1])) + 1 + len(c[0]["w"]) <= toi_da_chu and c[0]["a"] - ra[-1][-1]["b"] <= lang_ngat:
             ra[-1].extend(c)
         else:
             ra.append(c)
@@ -2063,7 +2765,7 @@ def _ne_lop(lop, ls, hop_lop, ctx):
 
 def _sua_tu(tus, sua):
     """phu_de.sua {"cụm sai": "cụm đúng"} — sửa lỗi nhận dạng giọng theo CỤM TỪ liền nhau (không phân biệt hoa thường/dấu câu).
-    Cùng số từ → thay từng từ (giữ nhịp karaoke); khác số từ → gộp vào một từ trải đúng khoảng thời gian cụm cũ."""
+    Cùng số từ → thay từng từ (giữ nhịp karaoke); khác số từ → mỗi từ mới một mốc, chia khoảng thời gian cụm cũ theo số ký tự (G-17)."""
     if not sua or not isinstance(sua, dict) or not tus:
         return tus
     import re as _re
@@ -2082,8 +2784,19 @@ def _sua_tu(tus, sua):
                 cu = ra[i:i + len(a_)]
                 if len(b_) == len(a_):
                     moi = [dict(t, w=w) for t, w in zip(cu, b_)]
+                elif b_:
+                    # G-17 (đợt 2): MỖI chữ mới một mốc lời (trước: một mốc có w chứa khoảng trắng → chu.bo_cuc tách 2 chữ, mốc karaoke của
+                    # mọi chữ sau trong cụm lệch 1). Chia [a đầu, b cuối] theo tỉ lệ số ký tự, mốc liền nhau, mốc cuối kết thúc đúng b cũ.
+                    a0, b0 = float(cu[0]["a"]), float(cu[-1]["b"])
+                    dai = [max(1, len(w)) for w in b_]
+                    tong_kt = float(sum(dai)); moi, c_ = [], 0
+                    for j, w in enumerate(b_):
+                        ta = a0 + (b0 - a0) * c_ / tong_kt
+                        c_ += dai[j]
+                        tb = b0 if j == len(b_) - 1 else a0 + (b0 - a0) * c_ / tong_kt
+                        moi.append(dict(cu[min(j, len(cu) - 1)], w=w, a=round(ta, 4), b=round(tb, 4)))
                 else:
-                    moi = [dict(cu[0], w=" ".join(b_), b=cu[-1]["b"])] if b_ else []
+                    moi = []
                 ra[i:i + len(a_)] = moi
                 i += max(1, len(moi))
             else:
@@ -2112,9 +2825,18 @@ def phu_de_sang_lop(loi_json, cat, phu_de_spec, ctx):
     if not kd.get("font"):
         kd["font"] = quyet(ctx, "phu_de.kieu_dang.font", "phu_de", lop="phu_de")
     spec["kieu_dang"] = kd_tu_quyet(kd, ctx, "phu_de.kieu_dang", lop="phu_de")
+    # 1.4.2 (L04-1): phụ đề vẽ đúng font cong_thuc đã giải (id kho / tên họ trước đây rơi Be Vietnam Pro)
+    if _co_tep(spec["kieu_dang"].get("font_duong")):
+        spec["kieu_dang"]["font"] = spec["kieu_dang"]["font_duong"]
+    elif spec["kieu_dang"].get("font") and not _co_tep(spec["kieu_dang"].get("font")):
+        spec["kieu_dang"]["font"] = ctx.font_file(spec["kieu_dang"]["font"])
     tus = _sua_tu(_tu_theo_cat(loi_json, cat), spec.get("sua"))
+    tus = _bo_hoa_giua_cau(tus)                                  # 1.4.2 (V9-4): «chưa có kênh Hoặc là» → «hoặc»
     tong = ctx.tong_dai() or (tus[-1]["b"] + 1 if tus else 0)
-    cums = gom_cum(tus, int(spec["toi_da_chu"]), float(spec["lang_ngat"]), spec["che_do"])
+    # G-04 (đợt 2): luật gom cụm — công thức (cong_thuc đã giải) → quyết định kênh phu_de.* → ThieuTruong (chỉ khi gom theo cụm)
+    luat = {k: (spec.get(k) if spec.get(k) is not None else (quyet(ctx, "phu_de." + k, lop="phu_de") if spec["che_do"] != "tu" else None))
+            for k in ("ngat_dau_cau", "gop_mot_tu")}
+    cums = gom_cum(tus, int(spec["toi_da_chu"]), float(spec["lang_ngat"]), spec["che_do"], luat["ngat_dau_cau"], luat["gop_mot_tu"])
     keo = float(spec["keo_dai"]); tw = float(spec["tween"])
     lops = []
     for i, c in enumerate(cums):

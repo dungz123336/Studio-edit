@@ -17,3 +17,5 @@
 *.jpg binary
 *.ico binary
 app/** -text
+app/TEP-GOI.json whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+app/VERSION whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

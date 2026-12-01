@@ -4,10 +4,11 @@ Máy: bảng khung đều + dải khung quanh cắt cảnh + mặt + bảng khun
 + mỗi sự kiện tiêu biểu: dải SOI 12 khung/s quanh lúc vào/ra + ảnh CẬN CHỮ từ video gốc (_bang_chung) + ĐỘNG HỌC ĐO MÁY (hoc/dong_hoc.py: kiểu vào/ra, thời lượng, easing,
 neo so với mặt, cỡ/HOA/màu/viền/bóng/nền thẻ, đồ hoạ) → AI XÁC NHẬN bằng mắt và viết Style Spec từ SỐ ĐO
 (hướng dẫn: hoc/HUONG-DAN-AI.md; điểm xuất phát: spec-may.json).
-    python v3/hoc/hoc.py --video mau.mp4 --ho-so <id> [--ten "tên bài học"]
+Lưu bài học vào hồ sơ CHỈ qua `cau_noi.py hoc-chuan-bi` → AI viết spec → `cau_noi.py hoc-luu` (kiểm schema). 1.2.23 (J-09): đã gỡ hoc()
+(đường CLI ghi đè thẳng style-spec.json của hồ sơ, không kiểm schema).
     python v3/hoc/hoc.py --video mau.mp4 --chi-chuan-bi <thư mục>      # chỉ máy đo, không gọi AI
 """
-import os, sys, json, time, glob, shutil, math
+import os, sys, json, time, glob, math, re, threading, subprocess
 import numpy as np
 import cv2
 
@@ -30,7 +31,7 @@ def _rgb(bgr):
 
 def _bang(khung_list, nhan, cot, duong, ten_tren=None):
     """ghép lưới ảnh có nhãn → jpg"""
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
     ks = [k for k in khung_list if k is not None]
     if not ks:
         return None
@@ -39,10 +40,7 @@ def _bang(khung_list, nhan, cot, duong, ten_tren=None):
     dau = 36 if ten_tren else 0
     im = Image.new("RGB", (cot * (w + 6) + 6, dau + hang * (h + 26) + 6), (18, 18, 22))
     d = ImageDraw.Draw(im)
-    try:
-        ft = ImageFont.truetype("arial.ttf", 16)
-    except Exception:
-        ft = ImageFont.load_default()
+    ft = _fnt(16, True)        # 1.2.23 (J-10): font ĐẬM có sẵn trong v3/font-mac-dinh (tệp SemiBold cũ không có trong gói → luôn rơi về font nhỏ)
     if ten_tren:
         d.text((8, 8), ten_tren, fill=(240, 240, 240), font=ft)
     for i, k in enumerate(khung_list):
@@ -78,7 +76,10 @@ def _fnt(co, dam=False):
             return ImageFont.truetype(p, co)
         except Exception:
             pass
-    return ImageFont.load_default()
+    try:                                    # Pillow ≥ 10.1: font mặc định có cỡ (vẫn đọc được); bản cũ chỉ có font bitmap nhỏ
+        return ImageFont.load_default(co)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def _nap_khung_doc():
@@ -353,38 +354,321 @@ def _hang_o(o_ds, cw, ch, rong, nhan_co=15):
     return ra
 
 
-def _doc_goc_nhieu(video, info, yeu_cau):
-    """MỘT lượt đọc tuần tự VIDEO GỐC (độ phân giải đầy đủ; tránh seek — GOP dài thì mỗi lần seek phải giải mã lại vài giây).
-    yeu_cau: {khoá: (giây, hộp chuẩn hoá [x0,y0,x1,y1], (rộng, cao) đích | None)} → {khoá: BGR đã cắt (và thu/phóng nếu có đích)}"""
-    cap = cv2.VideoCapture(video)
-    if not cap.isOpened():
-        raise RuntimeError(f"cv2 không mở được {video}")
-    fps = float(cap.get(cv2.CAP_PROP_FPS) or info.get("fps") or 30.0) or 30.0
-    n_v = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    theo_khung = {}
-    for k, (t, hop, dich) in yeu_cau.items():
-        j = int(round(float(t) * fps))
-        j = max(0, min(j, n_v - 1)) if n_v else max(0, j)
-        theo_khung.setdefault(j, []).append((k, hop, dich))
-    ra = {}
-    cuoi = max(theo_khung) if theo_khung else -1
-    j = 0
-    while j <= cuoi:
-        if not cap.grab():
+# Đọc khung VIDEO GỐC theo THỜI GIAN THẬT (1.2.23, J-08). Số KỸ THUẬT (tốc độ / độ dài dòng lệnh / hạn chờ), không phải gu.
+DOC_GOC = {
+    "gop_giay": 3.0,       # hai mốc cách nhau ≤ ngần này giây → chung một lượt ffmpeg (giải mã tiếp rẻ hơn tua lại từ khung khoá)
+    "toi_da_moc": 80,      # tối đa ngần này mốc một lượt (biểu thức select ngắn, xa trần độ dài dòng lệnh Windows 32 767 ký tự)
+    "lui_giay": (0.25, 4.0, 30.0, None),   # ffprobe đọc gói từ (mốc đầu − ngần này) — khung khoá ≤ đó; chưa thấy khung ≤ mốc đầu (tệp tua
+                           # không chuẩn) → lùi xa hơn; None = từ đầu tệp (chỉ đọc gói, không giải mã)
+    "vuot_giay": 1.0,      # đọc gói tới quá mốc cuối ngần này giây (khung B sắp lại thứ tự không bị cắt mất)
+    "lui_ss": (0.02, 3.0, 20.0, None),   # ffmpeg tua tới trước khung sớm nhất cần lấy ngần này giây (tua chính xác bỏ khung có pts < điểm
+                           # tua); ffmpeg xong mà thiếu khung (MPEG-TS / tệp không chỉ mục: tua rơi SAU điểm tua) → lùi xa hơn; None = từ đầu tệp
+    "han_toi_da": 1200.0,  # trần hạn một lần ffmpeg (kể cả lần giải mã lại từ đầu tệp) — không chờ vô hạn
+    "nua_khe": 0.45,       # cửa sổ chọn một khung = pts ± 0,45 × khoảng tới khung kề (không chồng khung bên cạnh, chịu sai số làm tròn tick)
+    "han_giay": 90.0,      # hạn một lượt = han_giay + han_moi_giay × độ dài lượt (CPU chậm + 4K HEVC); quá hạn → giết, báo rõ
+    "han_moi_giay": 20.0,
+    "sai_so_pts": 1e-3,    # mốc trùng pts khung (lệch ≤ 1 ms do làm tròn) → tính là khung đó đã hiện
+}
+
+
+class _LoiMoc(RuntimeError):
+    """không đọc được mốc thời gian khung (ffprobe) — lỗi của TỆP, đọc lại không đổi màu cũng không cứu được"""
+
+
+def _co_giu_khung():
+    """khung ra đúng 1:1 khung chọn (không nhân/bỏ khung theo nhịp CFR của bộ ghi rawvideo). `-fps_mode` chỉ có từ ffmpeg 5.1 —
+    bản cũ hơn dùng `-vsync` (cùng cách G-08 của dung/ghep.py)."""
+    try:
+        v = int(C._ff_ban_chinh())
+    except Exception:
+        v = 7
+    return ["-fps_mode", "passthrough"] if v >= 6 else ["-vsync", "passthrough"]
+
+
+def _cum_moc(ts):
+    """mốc (giây, đã sắp) → các lượt: liền nhau ≤ gop_giay và ≤ toi_da_moc mốc một lượt"""
+    cum = []
+    for t in ts:
+        if cum and t - cum[-1][-1] <= DOC_GOC["gop_giay"] and len(cum[-1]) < DOC_GOC["toi_da_moc"]:
+            cum[-1].append(t)
+        else:
+            cum.append([t])
+    return cum
+
+
+def _bat_dau_tep(video):
+    """start_time của tệp (giây, pts tuyệt đối của mốc 0 — ffmpeg trừ đúng số này khi đọc). Lỗi → _LoiMoc tiếng Việt."""
+    ma, out, err = C.sh([C.duong("ffprobe"), "-v", "error", "-show_entries", "format=start_time", "-of", "json", video],
+                        timeout=DOC_GOC["han_giay"])
+    if ma != 0:
+        raise _LoiMoc(f"ffprobe không đọc được mốc đầu của video mẫu {os.path.basename(video)} (mã {ma}"
+                      + (", quá hạn" if ma == 124 else "") + f"): {' '.join(err.split())[-200:] or 'không có thông báo'}")
+    try:
+        v = (json.loads(out or "{}").get("format") or {}).get("start_time")
+        return float(v) if v not in (None, "", "N/A") else 0.0
+    except (ValueError, TypeError) as ex:
+        raise _LoiMoc(f"ffprobe trả mốc đầu hỏng cho {os.path.basename(video)} ({type(ex).__name__})")
+
+
+def _pts_goi(video, a, b, han):
+    """ffprobe đọc GÓI luồng hình (KHÔNG giải mã) từ khung khoá ≤ a tới pts ≥ b (giây tuyệt đối; a None = đầu tệp)
+    → [pts giây tuyệt đối, đã sắp, bỏ gói đánh dấu bỏ (D, vd đầu danh sách sửa của MOV)]. Lỗi / quá hạn → _LoiMoc tiếng Việt."""
+    khoang = (f"{a:.6f}" if a is not None else "") + f"%{b:.6f}"
+    ma, out, err = C.sh([C.duong("ffprobe"), "-v", "error", "-select_streams", "v:0", "-read_intervals", khoang,
+                         "-show_entries", "packet=pts_time,dts_time,flags", "-of", "json", video], timeout=han)
+    if ma != 0:
+        raise _LoiMoc(f"ffprobe không đọc được mốc thời gian khung của video mẫu {os.path.basename(video)} ở {khoang} (mã {ma}"
+                      + (f", quá {han:.0f}s" if ma == 124 else "") + f"): {' '.join(err.split())[-200:] or 'không có thông báo'}")
+    try:
+        goi = json.loads(out or "{}").get("packets") or []
+    except ValueError as ex:
+        raise _LoiMoc(f"ffprobe trả danh sách khung hỏng cho {os.path.basename(video)} ({type(ex).__name__})")
+    ra = set()
+    for g in goi:
+        if "D" in str(g.get("flags") or ""):
+            continue
+        for k in ("pts_time", "dts_time"):
+            try:
+                ra.add(round(float(g[k]), 6))
+                break
+            except (KeyError, TypeError, ValueError):
+                continue
+    return sorted(ra)
+
+
+def _khung_hien(pts, muc):
+    """chỉ số khung ĐANG HIỆN tại giây tuyệt đối `muc` = khung CUỐI có pts ≤ mốc (+ sai số làm tròn); mốc trước khung đầu → khung đầu"""
+    import bisect
+    return max(0, bisect.bisect_right(pts, muc + DOC_GOC["sai_so_pts"]) - 1)
+
+
+def _doc_mot_luot(video, info, W, H, fps, moc, xu_ly, dung_loc=True, bat_dau=0.0, log=None):
+    """MỘT lượt (CPU, không -hwaccel) cho các mốc (giây theo mốc 0 của tệp, đã sắp):
+    1) ffprobe đọc gói quanh lượt (không giải mã) → pts THẬT của mọi khung → mỗi mốc lấy khung ĐANG HIỆN = khung cuối có pts ≤ mốc
+       (đúng cả VFR có khoảng đứng yên dài như quay màn hình: mốc giữa khoảng tĩnh → khung trước khoảng tĩnh, không phải khung sau);
+    2) ffmpeg tua tới trước khung sớm nhất cần lấy → `select` ĐÚNG các pts đó (cửa sổ ± nửa khe tới khung kề) → loc_mau_vao (HDR/10-bit
+       → SDR như proxy/dựng) CHỈ trên khung được chọn → showinfo (pts khung ra) → rawvideo BGR W×H. Gọi xu_ly(mốc, BGR) cho mỗi mốc.
+    → số mốc đã có khung. Lỗi / quá hạn → RuntimeError tiếng Việt (_LoiMoc khi lỗi ở bước đọc mốc)."""
+    log = log or (lambda m: C.log(None, m))
+    sai = DOC_GOC["sai_so_pts"]
+    dau, cuoi = bat_dau + moc[0], bat_dau + moc[-1]
+    pts = []
+    for lui in DOC_GOC["lui_giay"]:
+        a = (dau - lui) if lui is not None else None
+        if a is not None and a <= bat_dau:
+            a = None
+        b = cuoi + DOC_GOC["vuot_giay"]
+        han_p = DOC_GOC["han_giay"] + 0.05 * (b - (a if a is not None else bat_dau))     # chỉ đọc gói: 60 phút từ đầu tệp ≤ 4,5 phút
+        pts = _pts_goi(video, a, b, han_p)
+        if (pts and pts[0] <= dau + sai) or a is None:
             break
-        if j in theo_khung:
-            ok, f = cap.retrieve()
-            if ok and f is not None:
-                H, W = f.shape[:2]
-                for k, hop, dich in theo_khung[j]:
-                    x0, y0 = int(hop[0] * W), int(hop[1] * H)
-                    x1, y1 = max(x0 + 2, int(math.ceil(hop[2] * W))), max(y0 + 2, int(math.ceil(hop[3] * H)))
-                    c = f[y0:y1, x0:x1]
-                    if dich:
-                        c = cv2.resize(c, dich, interpolation=cv2.INTER_AREA if c.shape[1] >= dich[0] else cv2.INTER_CUBIC)
-                    ra[k] = np.ascontiguousarray(c)
-        j += 1
-    cap.release()
+    if not pts:
+        raise _LoiMoc(f"video mẫu {os.path.basename(video)} không có khung hình nào ở {moc[0]:.2f}–{moc[-1]:.2f}s (ffprobe không thấy gói)")
+    chon = {}                                                  # chỉ số khung → [mốc]
+    for t in moc:
+        chon.setdefault(_khung_hien(pts, bat_dau + t), []).append(t)
+    ds = sorted(chon)
+    p_rel = {i: pts[i] - bat_dau for i in ds}                  # giây theo mốc 0 của tệp (ffmpeg trừ start_time khi đọc)
+    loc = ""
+    try:
+        loc = (C.loc_mau_vao(info) or "") if dung_loc else ""
+    except Exception as ex:
+        log(f"(học mẫu: không dựng được bộ lọc màu cho {os.path.basename(video)} ({type(ex).__name__}: {ex}) — đọc khung không đổi màu)")
+    cfg = C.cau_hinh() or {}
+    flags = getattr(C, "_NO_WINDOW", 0) | (0x00004000 if (os.name == "nt" and cfg.get("hoc_ffmpeg_uu_tien_thap")) else 0)
+    re_pts = re.compile(r"pts_time:\s*(-?[0-9.]+(?:e-?\d+)?)")
+    n = W * H * 3
+
+    def _giai_ma(ds_con, lui_ss):
+        """một lần ffmpeg cho các khung ds_con, tua tới (khung sớm nhất − lui_ss) (None = từ đầu tệp) → (tập khung đã có, mã thoát,
+        ffmpeg tự kết thúc?, đuôi stderr). Quá hạn → RuntimeError."""
+        ss = 0.0 if lui_ss is None else math.floor(max(0.0, min(p_rel[k] for k in ds_con) - lui_ss) * 1000) / 1000.0
+        if ss < 0.001:
+            ss = 0.0
+        cua = {}                                               # chỉ số khung → (lo, hi) giây theo điểm tua
+        for k in ds_con:
+            r = p_rel[k] - ss
+            k_truoc = pts[k] - pts[k - 1] if k > 0 else None
+            k_sau = pts[k + 1] - pts[k] if k + 1 < len(pts) else None
+            k_truoc = k_truoc or k_sau or 0.05
+            k_sau = k_sau or k_truoc
+            cua[k] = (r - DOC_GOC["nua_khe"] * k_truoc, r + DOC_GOC["nua_khe"] * k_sau)
+        den = max(h for _, h in cua.values()) + 0.25
+        bt = "+".join(f"between(t,{lo:.6f},{hi:.6f})" for lo, hi in (cua[k] for k in ds_con))
+        vf = f"select='{bt}'," + (loc + "," if loc else "") + f"showinfo,scale={W}:{H}:flags=bicubic"
+        cmd = [C.duong("ffmpeg"), "-hide_banner", "-nostdin", "-nostats", "-loglevel", "info"]
+        if ss > 0:
+            cmd += ["-ss", f"{ss:.3f}"]
+        cmd += ["-t", f"{den:.3f}", "-i", video, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf] + _co_giu_khung() + \
+            ["-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+        p = subprocess.Popen([str(c) for c in cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             creationflags=flags)
+        t_ra_ds, duoi, trang = [], [], {"xong": False, "het_gio": False, "tu_xong": False}
+        cv = threading.Condition()
+
+        def _doc_loi():
+            try:
+                for dong in iter(p.stderr.readline, b""):
+                    s = dong.decode("utf-8", "replace")
+                    m = re_pts.search(s) if "showinfo" in s.lower() else None
+                    with cv:
+                        if m:
+                            t_ra_ds.append(float(m.group(1)))
+                        else:
+                            duoi.append(s.strip())
+                            del duoi[:-25]
+                        cv.notify_all()
+            finally:
+                with cv:
+                    trang["xong"] = True
+                    cv.notify_all()
+
+        han = min(DOC_GOC["han_giay"] + DOC_GOC["han_moi_giay"] * den, DOC_GOC["han_toi_da"])
+
+        def _giet():
+            trang["het_gio"] = True
+            try:
+                p.kill()
+            except Exception:
+                pass
+
+        th = threading.Thread(target=_doc_loi, daemon=True)
+        th.start()
+        hen = threading.Timer(han, _giet)
+        hen.daemon = True
+        hen.start()
+        i = 0
+        con = set(ds_con)
+        try:
+            while con:
+                buf = p.stdout.read(n)
+                if not buf or len(buf) < n:
+                    trang["tu_xong"] = True                    # ffmpeg tự hết (không phải mình giết vì đủ khung)
+                    break
+                with cv:
+                    cv.wait_for(lambda: len(t_ra_ds) > i or trang["xong"], timeout=30)
+                    if len(t_ra_ds) <= i:
+                        raise RuntimeError(f"ffmpeg ra khung thứ {i + 1} mà không có mốc thời gian (showinfo) — không khớp được khung với giây")
+                    t_ra = t_ra_ds[i]
+                i += 1
+                k = next((k for k in ds_con if k in con and cua[k][0] <= t_ra <= cua[k][1]), None)
+                if k is None:
+                    continue                                   # khung ngoài mọi cửa sổ → bỏ, không gán sai mốc
+                con.discard(k)
+                f = np.frombuffer(buf, np.uint8).reshape(H, W, 3)
+                for t in chon[k]:
+                    xu_ly(t, f)
+        finally:
+            try:
+                p.kill()                   # đủ khung rồi (hoặc lỗi) → không chờ ffmpeg giải mã nốt phần thừa của lượt
+            except Exception:
+                pass
+            try:
+                p.stdout.close()
+            except Exception:
+                pass
+            p.wait()
+            hen.cancel()
+            th.join(timeout=5)
+        if trang["het_gio"]:
+            raise RuntimeError(f"đọc khung video mẫu {os.path.basename(video)} quá {han:.0f}s ở đoạn {moc[0]:.2f}–{moc[-1]:.2f}s "
+                               "(máy quá tải / tệp ở ổ chậm) — đã dừng lượt này")
+        return set(ds_con) - con, p.returncode, trang["tu_xong"], duoi
+
+    con = set(ds)
+    so_moc = 0
+    lan = 0
+    for lui_ss in DOC_GOC["lui_ss"]:
+        duoc, ma, tu_xong, duoi = _giai_ma(sorted(con), lui_ss)
+        lan += 1
+        con -= duoc
+        so_moc += sum(len(chon[k]) for k in duoc)
+        if not con:
+            break
+        if ma not in (0, None) and not duoc:
+            # ffmpeg BÁO LỖI mà không ra khung (vd bộ lọc màu không dựng được với tệp này) → _doc_goc_nhieu quyết (đọc lại không đổi màu)
+            raise RuntimeError(f"ffmpeg không ra khung nào của video mẫu ở {moc[0]:.2f}–{moc[-1]:.2f}s (mã {ma}): "
+                               + (" | ".join(x for x in duoi[-4:] if x)[-300:] or "không có thông báo"))
+        if lui_ss is None or min(p_rel[k] for k in con) <= lui_ss:
+            break                                              # lần này đã giải mã từ đầu tệp — lùi nữa không thêm được gì
+        # ffmpeg kết thúc bình thường mà thiếu khung: bộ tách tua rơi SAU điểm tua (MPEG-TS / tệp không chỉ mục) → lùi xa hơn cho khung còn thiếu
+    if so_moc == 0:
+        raise RuntimeError(f"ffmpeg không ra khung nào của video mẫu ở {moc[0]:.2f}–{moc[-1]:.2f}s sau {lan} lần tua")
+    if lan > 1:
+        log(f"(đọc khung video mẫu {os.path.basename(video)}: tua không chính xác ở {moc[0]:.2f}–{moc[-1]:.2f}s — đã đọc lại lùi xa hơn ({lan} lần))")
+    if con:
+        log(f"(đọc khung video mẫu: lượt {moc[0]:.2f}–{moc[-1]:.2f}s của {os.path.basename(video)} thiếu {len(con)}/{len(ds)} khung "
+            f"(pts {', '.join(f'{p_rel[k]:.3f}' for k in sorted(con)[:5])}s không ra khỏi bộ giải mã))")
+    return so_moc
+
+
+def _doc_goc_nhieu(video, info, yeu_cau, log=None):
+    """Khung VIDEO GỐC (độ phân giải đầy đủ) tại các GIÂY yêu cầu. 1.2.23 (J-08): trước đây cv2 đọc tuần tự từ khung 0 tới khung cuối cần
+    (giải mã CẢ video 4K để lấy vài chục ảnh) và lấy khung theo round(t × fps trung bình) — lệch giờ với video VFR (iPhone, quay màn hình),
+    không đổi màu HDR/10-bit → ảnh bệt. Nay: pts THẬT từng khung (ffprobe đọc gói, không giải mã) → mỗi mốc lấy khung ĐANG HIỆN (khung cuối
+    có pts ≤ mốc — đúng cả VFR có khoảng đứng yên), ffmpeg chọn đúng pts đó, gom mốc gần nhau thành lượt (tua tới từng lượt), cùng bộ lọc
+    màu loc_mau_vao như proxy/dựng.
+    yeu_cau: {khoá: (giây, hộp chuẩn hoá [x0,y0,x1,y1], (rộng, cao) đích | None)} → {khoá: BGR đã cắt (và thu/phóng nếu có đích)}.
+    Lượt lỗi → ghi log rõ, các khoá của lượt đó vắng; MỌI lượt lỗi → RuntimeError."""
+    log = log or (lambda m: C.log(None, m))
+    W, H = int(info.get("w") or 0), int(info.get("h") or 0)
+    if W < 2 or H < 2:
+        raise RuntimeError(f"không biết kích thước khung của {os.path.basename(video)} (ffprobe không thấy luồng hình)")
+    fps = float(info.get("fps") or 30.0) or 30.0
+    dur = float(info.get("dur") or 0)
+    if not yeu_cau:
+        return {}
+    theo_t = {}
+    for k, (t, hop, dich) in yeu_cau.items():
+        t = max(0.0, float(t))
+        if dur > 0:
+            t = min(t, dur)                                 # mốc qua đuôi → khung cuối (khung đang hiện = khung cuối có pts ≤ mốc)
+        theo_t.setdefault(round(t, 4), []).append((k, hop, dich))
+    ra = {}
+    bat_dau = _bat_dau_tep(video)                           # lỗi (tệp hỏng / không đọc được) → _LoiMoc tiếng Việt lên trên
+
+    def xu_ly(t, f):
+        for k, hop, dich in theo_t.get(t) or []:
+            x0, y0 = int(hop[0] * W), int(hop[1] * H)
+            x1, y1 = max(x0 + 2, int(math.ceil(hop[2] * W))), max(y0 + 2, int(math.ceil(hop[3] * H)))
+            c = f[y0:y1, x0:x1]
+            if dich:
+                c = cv2.resize(c, dich, interpolation=cv2.INTER_AREA if c.shape[1] >= dich[0] else cv2.INTER_CUBIC)
+            ra[k] = np.ascontiguousarray(c)
+
+    luot = _cum_moc(sorted(theo_t))
+    loi = []
+    dung_loc = True
+    for moc in luot:
+        try:
+            _doc_mot_luot(video, info, W, H, fps, moc, xu_ly, dung_loc=dung_loc, bat_dau=bat_dau, log=log)
+        except _LoiMoc as ex:                               # lỗi đọc mốc (tệp) — đọc lại không đổi màu không cứu được
+            loi.append(f"{type(ex).__name__}: {str(ex)[:240]}")
+            continue
+        except Exception as ex:
+            loc = ""
+            try:
+                loc = C.loc_mau_vao(info) or "" if dung_loc else ""
+            except Exception:
+                loc = "?"
+            if not loc:
+                loi.append(f"{type(ex).__name__}: {str(ex)[:240]}")
+                continue
+            # bộ lọc màu (HDR/10-bit → SDR) hỏng với tệp này (vd gắn thẻ BT.2020 mà không ghi hàm truyền → zscale "no path between
+            # colorspaces"): đọc lại KHÔNG đổi màu cho mọi lượt còn lại — ảnh vẫn đúng giờ, màu có thể bệt; báo rõ trong log
+            dung_loc = False
+            log(f"(đọc khung video mẫu: bộ lọc màu «{loc[:60]}…» lỗi ({str(ex)[:160]}) — đọc lại KHÔNG đổi màu HDR/10-bit, màu ảnh soi có thể "
+                "bệt; tin số đo màu của máy hơn mắt)")
+            try:
+                _doc_mot_luot(video, info, W, H, fps, moc, xu_ly, dung_loc=False, bat_dau=bat_dau, log=log)
+            except Exception as ex2:
+                loi.append(f"{type(ex2).__name__}: {str(ex2)[:240]}")
+    if loi:
+        if not ra and yeu_cau:
+            raise RuntimeError(f"không đọc được khung nào của video mẫu ({len(loi)}/{len(luot)} lượt lỗi): {loi[0]}")
+        log(f"(đọc khung video mẫu: {len(loi)}/{len(luot)} lượt lỗi — thiếu {len(yeu_cau) - len(ra)}/{len(yeu_cau)} ảnh: {loi[0]})")
+    elif len(ra) < len(yeu_cau):
+        log(f"(đọc khung video mẫu: thiếu {len(yeu_cau) - len(ra)}/{len(yeu_cau)} ảnh — bộ giải mã không trả khung ở vài mốc)")
     return ra
 
 
@@ -455,7 +739,7 @@ def _bang_chung(video, thu_muc, dh, info, log=print, yc_them=None):
                 os.remove(p)
             except OSError:
                 pass
-    ra = {"khung": [], "soi": [], "chi_tiet": [], "su_kien": [], "goc_them": {}}
+    ra = {"khung": [], "soi": [], "chi_tiet": [], "su_kien": [], "goc_them": {}, "loi": {}, "su_kien_loi": {}}
     dur = float(info.get("dur") or 0)
     proxy, fps_p = _proxy_mau(video, thu_muc, info, log)
     g["proxy"] = round(time.time() - t0, 1)
@@ -473,13 +757,17 @@ def _bang_chung(video, thu_muc, dh, info, log=print, yc_them=None):
         g["tang2"] = round(time.time() - t1, 1)
         ra["khung_meta"] = {"so_khung": bk.get("so_khung"), "muc": bk.get("muc"),
                             "khoang": [[b.get("tu"), b.get("den")] for b in bk.get("bang") or []]}
+        if not ra["khung"]:
+            ra["loi"]["bang_khung"] = "doc/khung.py không ra bảng khung nào"
     except Exception as e:
+        ra["loi"]["bang_khung"] = f"{type(e).__name__}: {str(e)[:200]}"          # T4-03: báo lên chuan_bi (trước: chỉ một dòng log)
         log(f"(bảng khung tầng 1–2 chưa chạy được: {str(e)[:200]})")
     chon = _chon_su_kien(dh or {}, BC["toi_da_su_kien"])
+    ra["so_chon"] = len(chon)
     if not chon:
         if yc_them:
             t1 = time.time()
-            ra["goc_them"] = _doc_goc_nhieu(video, info, dict(yc_them))
+            ra["goc_them"] = _doc_goc_nhieu(video, info, dict(yc_them), log=log)
             g["doc_goc"] = round(time.time() - t1, 1)
         g["tong"] = round(time.time() - t0, 1)
         ra["giay"] = g
@@ -523,7 +811,7 @@ def _bang_chung(video, thu_muc, dh, info, log=print, yc_them=None):
     t1 = time.time()
     if yc_them:
         yc.update(yc_them)
-    goc = _doc_goc_nhieu(video, info, yc)
+    goc = _doc_goc_nhieu(video, info, yc, log=log)
     if yc_them:
         ra["goc_them"] = {k: goc.pop(k) for k in list(yc_them) if k in goc}
     g["doc_goc"] = round(time.time() - t1, 1)
@@ -595,8 +883,9 @@ def _bang_chung(video, thu_muc, dh, info, log=print, yc_them=None):
                                       "cách chữ hiện (từng ký tự / từng từ / mặt nạ / mờ / phóng)"], rong2)
             ra["chi_tiet"] += _ghi_trang(khoi, rong2, lambda i: os.path.join(thu_muc, f"bang-su-kien-chi-tiet-chu-{sid}.jpg" if i == 0 else f"bang-su-kien-chi-tiet-chu-{sid}-{i + 1}.jpg"), tieu2, chat=92)
             ra["su_kien"].append(sid)
-        except Exception:
+        except Exception as e:
             import traceback
+            ra["su_kien_loi"][sid] = f"{type(e).__name__}: {str(e)[:160]}"
             log(f"  (bằng chứng {sid} lỗi: {traceback.format_exc(limit=2)[-300:]})")
     g["ve"] = round(time.time() - t1, 1)
     g["tong"] = round(time.time() - t0, 1)
@@ -642,27 +931,97 @@ def _le_phai(k, rong):
 HUONG_DAN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "HUONG-DAN-AI.md")
 
 
+TEN_PHA = {"proxy": "proxy 540p", "mat": "mặt trung bình", "dong_hoc": "động học (kiểu chữ vào/ra, thời lượng, cỡ, màu đo máy)",
+           "bang_chung": "bằng chứng nhìn rõ (dải soi + cận chữ)", "bang_khung": "bảng khung dày toàn video",
+           "bang_deu": "bảng khung đều + khung quanh cắt cảnh"}
+PHA_COT_LOI = ("dong_hoc", "bang_chung", "bang_khung", "bang_deu")   # thiếu một trong các pha này → KHÔNG coi là đã đo xong
+
+
+class HocThieu(RuntimeError):
+    """1.2.23 (T4-03): chuan_bi đo THIẾU pha cốt lõi. so-lieu.json KHÔNG được ghi (nơi gọi coi so-lieu.json là dấu 'đã đo xong' →
+    lần sau chạy lại; pha đã xong được dùng lại). Phần đo được: .kq (cùng dạng kết quả chuan_bi); pha thiếu: .thieu [{"pha", "ly_do"}];
+    số lần liên tiếp đã thiếu: .lan (≥ 2 → thông báo mở đầu 'LỖI CẦN BÁO NHÀ SẢN XUẤT')."""
+
+    def __init__(self, thong_bao, kq=None, thieu=None, lan=1):
+        super().__init__(thong_bao)
+        self.kq, self.thieu, self.lan = kq or {}, list(thieu or []), int(lan or 1)
+
+
+def _thoi_luong_du_phong(video, han=180):
+    """1.2.23 (J-07): dur khi header không ghi (webm quay màn hình bằng trình duyệt, tệp đang ghi dở): ffmpeg chép luồng hình sang null
+    (KHÔNG giải mã, nhanh) → mốc time= cuối cùng. → giây (0 khi không đọc được)."""
+    ma, _, err = C.sh([C.duong("ffmpeg"), "-hide_banner", "-nostdin", "-i", video, "-map", "0:v:0", "-c", "copy", "-f", "null", "-"], timeout=han)
+    ts = re.findall(r"time=\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err or "")
+    if not ts:
+        return 0.0
+    h, m, s = ts[-1]
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def _xoa(p, log):
+    try:
+        if os.path.isfile(p):
+            os.remove(p)
+    except OSError as ex:
+        log(f"(không xoá được {os.path.basename(p)}: {ex})")
+
+
+def _dh_cu(thu_muc, video, truoc, DH):
+    """lần trước THIẾU nhưng pha động học đã xong (cùng video, cùng phiên bộ đo) → dùng lại dong_hoc.json, không đo lại (đo dày tốn nhất)"""
+    if not truoc or truoc.get("khoa_video") != C.bam(video) or (truoc.get("pha") or {}).get("dong_hoc") != "ok":
+        return None
+    dh = C.doc_json(os.path.join(thu_muc, "dong_hoc.json"))
+    if not isinstance(dh, dict) or dh.get("phien_ban") != getattr(DH, "PHIEN_BAN", None) or not isinstance(dh.get("spec_may"), dict):
+        return None
+    if (dh.get("ocr_loi") or {}).get("tong"):                # T4-02 vòng 3: lần trước có khung OCR lỗi (dưới ngưỡng) → đo lại, không dùng lại
+        return None
+    dh["anh"] = [p for p in dh.get("anh") or [] if os.path.isfile(p)]
+    dh["duong"] = os.path.join(thu_muc, "dong_hoc.json")
+    return dh
+
+
 def chuan_bi(video, thu_muc, log=print, dong_hoc=True, bang_chung=True):
     """→ {"bang_deu": jpg, "bang_su_kien": [jpg...], "so_lieu": {...}, "dong_hoc": json, "spec_may": json,
           "bang_khung": [jpg], "soi": [jpg], "chi_tiet_chu": [jpg]} — máy đo, chưa gọi AI.
     bang_su_kien (thứ tự mở): bang-su-kien-N (quanh cắt cảnh) → bang-su-kien-khung-N (khung dày toàn video, tầng 2 mức "day")
     → bang-su-kien-dong-hoc-N (dải động học) → mỗi sự kiện tiêu biểu: bang-su-kien-soi-<id> + bang-su-kien-chi-tiet-chu-<id>
     1.2.21: cắt cảnh lấy từ quét thô của dong_hoc (không còn ffmpeg scene-detect riêng); bảng đều + bảng sự kiện + dải soi + cận chữ
-    đọc video gốc trong MỘT lượt; proxy 540p tạo trước để dong_hoc/ban_ghi dùng cho mặt nạ người."""
+    đọc video gốc; proxy 540p tạo trước để dong_hoc/ban_ghi dùng cho mặt nạ người.
+    1.2.23: video không đọc được → RuntimeError tiếng Việt (J-07; trước: SystemExit lọt qua `except Exception` của nơi gọi, giết cả bước
+    đọc). Trạng thái TỪNG PHA ghi ở so_lieu["pha"] (ok | lỗi: … | bo); thiếu pha cốt lõi (PHA_COT_LOI) → KHÔNG ghi so-lieu.json, ghi
+    so-lieu-thieu.json rồi ném HocThieu (T4-03; trước: lỗi bị đóng dấu 'đã xong' vĩnh viễn)."""
     os.makedirs(thu_muc, exist_ok=True)
     t_all = time.time()
     g = {}
-    info = C.ffprobe(video) or {}
+    ten = os.path.basename(video)
+    info = C.ffprobe(video)
+    if not info:
+        ly = (C.ly_do_ffprobe(video) if hasattr(C, "ly_do_ffprobe") else None) or "ffprobe không đọc được"
+        raise RuntimeError(f"không đọc được video mẫu {ten}: {ly} — tệp hỏng, tải chưa xong hoặc không phải video; gửi lại tệp mẫu khác")
+    if not info.get("w") or not info.get("h"):
+        raise RuntimeError(f"video mẫu {ten} không có luồng hình (chỉ có tiếng / tệp hỏng) — gửi lại tệp mẫu khác")
     dur = float(info.get("dur") or 0)
     if dur <= 0:
-        raise SystemExit("không đọc được video mẫu")
-    so_lieu = {"dur": dur, "w": info.get("w"), "h": info.get("h"), "fps": info.get("fps")}
+        dur = _thoi_luong_du_phong(video)
+        if dur <= 0:
+            raise RuntimeError(f"không đọc được thời lượng video mẫu {ten} (header không ghi, chép luồng hình cũng không ra mốc giờ) — "
+                               "tệp đang ghi dở / tải dở; mở và xuất lại thành mp4 rồi gửi lại")
+        info = dict(info, dur=dur)
+        log(f"(video mẫu không ghi thời lượng trong header — đo bằng cách chép luồng hình: {dur:.2f}s)")
+    p_thieu = os.path.join(thu_muc, "so-lieu-thieu.json")
+    truoc = C.doc_json(p_thieu)
+    truoc = truoc if isinstance(truoc, dict) else None
+    pha = {}
+    canh_bao = []
+    so_lieu = {"dur": dur, "w": info.get("w"), "h": info.get("h"), "fps": info.get("fps"), "khoa_video": C.bam(video), "pha": pha}
     # 0) proxy 540p trước (dong_hoc/ban_ghi tách người trên proxy; bằng chứng dùng lại)
     try:
         t1 = time.time()
         _proxy_mau(video, thu_muc, info, log)
         g["proxy"] = round(time.time() - t1, 1)
+        pha["proxy"] = "ok"
     except Exception as e:
+        pha["proxy"] = f"lỗi: {type(e).__name__}: {str(e)[:200]}"
         log(f"(proxy mẫu chưa tạo được: {str(e)[:160]})")
     # 1) mặt trung bình nếu có doc.mat
     try:
@@ -675,8 +1034,11 @@ def chuan_bi(video, thu_muc, log=print, dong_hoc=True, bang_chung=True):
         so_lieu["mat_tb"] = mj.get("mat_tb")
         so_lieu["nguoi_ti_le"] = mj.get("nguoi_ti_le")
         g["mat"] = round(time.time() - t1, 1)
+        pha["mat"] = "ok"
     except Exception as e:
         so_lieu["mat_tb"] = None
+        pha["mat"] = f"lỗi: {type(e).__name__}: {str(e)[:200]}"
+        canh_bao.append(f"mắt máy chưa sẵn sàng ({type(e).__name__}: {str(e)[:120]}) — không có mặt trung bình; neo chữ so với mặt tự nhìn ảnh")
         log(f"(mắt máy chưa sẵn sàng: {e})")
     # 2) ĐỘNG HỌC đo máy (D2 chữ + D3 đồ hoạ) — cũng cho cắt cảnh (histogram quét thô). Ảnh "bang-su-kien-dong-hoc-N.jpg" để cau_noi in cho AI mở.
     kq = {"bang_deu": None, "bang_su_kien": [], "so_lieu": so_lieu}
@@ -686,10 +1048,15 @@ def chuan_bi(video, thu_muc, log=print, dong_hoc=True, bang_chung=True):
         try:
             t1 = time.time()
             DH = nap_dong_hoc()
-            tm = thu_muc.replace("\\", "/")
-            hd = HUONG_DAN.replace("\\", "/")
-            dh = DH.phan_tich(video, thu_muc, log=log, ten_anh="bang-su-kien-dong-hoc",
-                              dong_dau_anh=f"AI: đọc {hd} · số đo {tm}/dong_hoc.json · spec máy {tm}/spec-may.json — viết spec TỪ SỐ ĐO, mắt chỉ xác nhận")
+            dh = _dh_cu(thu_muc, video, truoc, DH)
+            if dh is not None:
+                log("  động học: dùng lại kết quả lần trước (pha này đã xong, lần trước chỉ thiếu pha khác)")
+            else:
+                tm = thu_muc.replace("\\", "/")
+                hd = HUONG_DAN.replace("\\", "/")
+                # J-07: webm không ghi thời lượng — DH.phan_tich tự bù (dong_hoc._info_video), không cần truyền info xuống
+                dh = DH.phan_tich(video, thu_muc, log=log, ten_anh="bang-su-kien-dong-hoc",
+                                  dong_dau_anh=f"AI: đọc {hd} · số đo {tm}/dong_hoc.json · spec máy {tm}/spec-may.json — viết spec TỪ SỐ ĐO, mắt chỉ xác nhận")
             C.ghi_json(os.path.join(thu_muc, "spec-may.json"), dh["spec_may"])
             tt = dh.get("tong_hop") or {}
             so_lieu["dong_hoc"] = {
@@ -703,14 +1070,25 @@ def chuan_bi(video, thu_muc, log=print, dong_hoc=True, bang_chung=True):
             kq["spec_may"] = os.path.join(thu_muc, "spec-may.json")
             cat = [float(c["t"]) if isinstance(c, dict) else float(c) for c in (dh.get("cat") or [])]
             g["dong_hoc"] = round(time.time() - t1, 1)
+            pha["dong_hoc"] = "ok"
+            if (dh.get("ocr_loi") or {}).get("tong"):           # T4-02 vòng 3: lỗi OCR dưới ngưỡng — nói thẳng cho AI, không im lặng
+                ol = dh["ocr_loi"]
+                so_lieu["dong_hoc"]["ocr_loi"] = ol
+                canh_bao.append(f"OCR lỗi {ol['tong']} lượt (quét thô {ol.get('quet_tho', 0)}, đo dày {ol.get('do_day', 0)}) — vài vệt chữ có thể "
+                                "thiếu / lệch giờ vào; khung lỗi KHÔNG phải 'không có chữ'. Nếu lặp lại: mở Bác sĩ Studio cài lại gói OCR")
         except Exception as e:
             import traceback
             dh = None
-            so_lieu["dong_hoc"] = {"loi": str(e)[:300]}
+            # T4-02: OcrKhongChay mang cách sửa (Bác sĩ Studio → cài lại gói OCR) ở cuối câu — giữ đủ để HocThieu đưa tới người dùng/AI
+            gh = 600 if type(e).__name__ in ("OcrKhongChay", "DocLoi", "DocDungIm") else 200
+            so_lieu["dong_hoc"] = {"loi": str(e)[:max(300, gh)]}
+            pha["dong_hoc"] = f"lỗi: {type(e).__name__}: {str(e)[:gh]}"
             log(f"(động học chưa chạy được: {traceback.format_exc(limit=3)[-400:]})")
+    else:
+        pha["dong_hoc"] = "bo"
     cat = sorted(t for t in cat if 0.3 < t < dur - 0.3)
     so_lieu.update({"so_cat": len(cat), "canh_tb_s": round(dur / (len(cat) + 1), 2), "cat": [round(t, 2) for t in cat]})
-    # 3) kế hoạch khung: bảng đều 24 khung + dải 4 khung quanh mỗi sự kiện (−0.3 / 0 / +0.4 / +1.0 s, tối đa 16 sự kiện) — đọc gốc MỘT lượt
+    # 3) kế hoạch khung: bảng đều 24 khung + dải 4 khung quanh mỗi sự kiện (−0.3 / 0 / +0.4 / +1.0 s, tối đa 16 sự kiện) — đọc gốc cùng lượt (4)
     ts = [dur * (i + 0.5) / 24 for i in range(24)]
     su_kien = cat[:16] if cat else [dur * i / 8 for i in range(1, 8)]
     ts2 = [max(0.0, min(dur - 0.05, x)) for t in su_kien for x in (t - 0.3, t, t + 0.4, t + 1.0)]
@@ -726,17 +1104,34 @@ def chuan_bi(video, thu_muc, log=print, dong_hoc=True, bang_chung=True):
             bc = _bang_chung(video, thu_muc, dh if dong_hoc else None, info, log=log, yc_them=yc)
             goc = bc.get("goc_them") or {}
             g["bang_chung"] = round(time.time() - t1, 1)
+            if bc.get("so_chon") and not bc["su_kien"]:
+                pha["bang_chung"] = "lỗi: mọi sự kiện đều hỏng — " + "; ".join(f"{k}: {v}" for k, v in list(bc["su_kien_loi"].items())[:2])
+            else:
+                pha["bang_chung"] = "ok"
+                if bc.get("su_kien_loi"):
+                    canh_bao.append(f"bằng chứng {len(bc['su_kien_loi'])}/{bc.get('so_chon')} sự kiện hỏng ({', '.join(bc['su_kien_loi'])}) — "
+                                    "các sự kiện đó chỉ có số đo, không có dải soi/cận chữ")
+            pha["bang_khung"] = f"lỗi: {bc['loi']['bang_khung']}" if (bc.get("loi") or {}).get("bang_khung") else "ok"
         except Exception as e:
             import traceback
             so_lieu["bang_chung"] = {"loi": str(e)[:300]}
+            pha["bang_chung"] = f"lỗi: {type(e).__name__}: {str(e)[:200]}"
             log(f"(bằng chứng nhìn rõ chưa chạy được: {traceback.format_exc(limit=3)[-400:]})")
+    else:
+        pha["bang_chung"] = pha["bang_khung"] = "bo"
+    loi_doc = None
     if not goc:
         t1 = time.time()
-        goc = _doc_goc_nhieu(video, info, yc)
+        try:
+            goc = _doc_goc_nhieu(video, info, yc, log=log)
+        except Exception as e:
+            loi_doc = f"{type(e).__name__}: {str(e)[:200]}"
+            log(f"(đọc khung video mẫu lỗi: {loi_doc})")
         g["doc_goc"] = round(time.time() - t1, 1)
     t1 = time.time()
     ks = [_rgb(goc.get(("deu", i))) for i in range(len(ts))]
-    bang_deu = _bang(ks, [f"{t:.1f}s" for t in ts], 6, os.path.join(thu_muc, "bang-deu.jpg"), f"{os.path.basename(video)} · {dur:.0f}s · 24 khung đều")
+    bang_deu = _bang(ks, [f"{t:.1f}s" for t in ts], 6, os.path.join(thu_muc, "bang-deu.jpg"), f"{ten} · {dur:.0f}s · 24 khung đều")
+    pha["bang_deu"] = "ok" if bang_deu else f"lỗi: {loi_doc or 'không đọc được khung nào của video mẫu'}"
     bangs = []
     for j in range(0, len(su_kien), 8):
         nhom = su_kien[j:j + 8]
@@ -758,11 +1153,35 @@ def chuan_bi(video, thu_muc, log=print, dong_hoc=True, bang_chung=True):
         kq["bang_su_kien"] = bangs + bc["khung"] + list((dh or {}).get("anh") or []) + theo_sk
         kq["bang_khung"], kq["soi"], kq["chi_tiet_chu"] = bc["khung"], bc["soi"], bc["chi_tiet"]
         so_lieu["bang_chung"] = {"su_kien": bc["su_kien"], "bang_khung": bc.get("khung_meta"), "giay": bc.get("giay"),
-                                 "so_anh": {"khung": len(bc["khung"]), "soi": len(bc["soi"]), "chi_tiet_chu": len(bc["chi_tiet"])}}
+                                 "so_anh": {"khung": len(bc["khung"]), "soi": len(bc["soi"]), "chi_tiet_chu": len(bc["chi_tiet"])},
+                                 "su_kien_loi": bc.get("su_kien_loi") or {}}
     g["tong"] = round(time.time() - t_all, 1)
     so_lieu["giay"] = g
+    so_lieu["canh_bao"] = canh_bao
+    thieu = [{"pha": k, "ly_do": str(pha[k])[len("lỗi: "):]} for k in PHA_COT_LOI if str(pha.get(k, "")).startswith("lỗi")]
+    kq["canh_bao"] = canh_bao
+    if thieu:
+        lan = int(truoc.get("lan") or 0) + 1 if (truoc and truoc.get("khoa_video") == so_lieu["khoa_video"]) else 1
+        so_lieu.update({"thieu": thieu, "lan": lan, "luc": time.strftime("%Y-%m-%d %H:%M:%S")})
+        C.ghi_json(p_thieu, so_lieu)
+        _xoa(os.path.join(thu_muc, "so-lieu.json"), log)          # dấu 'đã đo xong' cũ (lần trước) không còn đúng với ảnh vừa vẽ lại
+        mo_ta = "; ".join(f"{TEN_PHA.get(x['pha'], x['pha'])} vì {x['ly_do']}" for x in thieu)
+        may_khach = all(x["ly_do"].startswith("OcrKhongChay") for x in thieu)      # T4-02: gói OCR trên máy khách hỏng — tự sửa được
+        if lan >= 2 and may_khach:
+            tb = (f"học mẫu {ten} thiếu {mo_ta} (đã thử {lan} lần) — lỗi gói OCR TRÊN MÁY (không phải lỗi sản phẩm): người dùng mở "
+                  "Bác sĩ Studio cài lại gói OCR rồi học lại; KHÔNG viết Style Spec từ dữ liệu thiếu")
+        elif lan >= 2:
+            tb = (f"LỖI CẦN BÁO NHÀ SẢN XUẤT: học mẫu {ten} thiếu {mo_ta} (đã thử {lan} lần, lỗi lặp lại) — KHÔNG viết Style Spec từ dữ liệu "
+                  "thiếu; nói thẳng với người dùng phần nào máy không đo được")
+        else:
+            tb = (f"học mẫu {ten} thiếu {mo_ta} — chạy lại bước học để đo lại phần thiếu (phần đã xong được dùng lại); "
+                  "KHÔNG viết Style Spec từ dữ liệu thiếu")
+        log(f"  ! {tb}")
+        kq["thieu"] = thieu
+        raise HocThieu(tb, kq=kq, thieu=thieu, lan=lan)
     log(f"  chuẩn bị xong {g['tong']}s {g}")
     C.ghi_json(os.path.join(thu_muc, "so-lieu.json"), so_lieu)
+    _xoa(p_thieu, log)
     return kq
 
 
@@ -788,7 +1207,8 @@ class _AnToan(dict):
 
 
 def prompt_ai(ra, schema, cu, nl, anh):
-    """prompt cho AI viết Style Spec: HUONG-DAN-AI.md (phần sau dấu ---8<---) + số đo máy, spec_may làm điểm xuất phát"""
+    """prompt cho AI viết Style Spec: HUONG-DAN-AI.md (phần sau dấu ---8<---) + số đo máy, spec_may làm điểm xuất phát.
+    1.2.23 (J-09): CHỈ bộ thử nội bộ v3/kiem_thu/hoc_vong.py dùng (không đóng gói). Studio học mẫu qua cau_noi hoc-chuan-bi / hoc-luu."""
     mau = open(HUONG_DAN, encoding="utf-8").read() if os.path.isfile(HUONG_DAN) else "Viết {ra} theo schema {schema}. Số đo: {so_lieu}. Ảnh: {anh}"
     if "---8<---" in mau:
         mau = mau.rsplit("---8<---", 1)[1]
@@ -800,45 +1220,19 @@ def prompt_ai(ra, schema, cu, nl, anh):
     return mau.format_map(_AnToan(du))
 
 
-def hoc(video, ho_so, ten=None, log=print):
-    """toàn bộ: chuẩn bị → AI viết style-spec.json → lưu vào hồ sơ (gộp nếu đã có: AI nhận spec cũ để hợp nhất)"""
-    from ai import dong_co as DC
-    hs_dir = os.path.join(C.duong("ho_so"), ho_so)
-    if not os.path.isdir(hs_dir):
-        raise SystemExit(f"không có hồ sơ {ho_so}")
-    ten = ten or C.slug(os.path.splitext(os.path.basename(video))[0])
-    thu_muc = os.path.join(hs_dir, "hoc", ten)
-    with C.DoThoiGian(None, "hoc.chuan_bi"):
-        nl = chuan_bi(video, thu_muc, log)
-    schema = C.doc_json(os.path.join(APP, "nao", "style_spec.schema.json"), {}) or {}
-    cu = C.doc_json(os.path.join(hs_dir, "style-spec.json"))
-    ra = os.path.join(thu_muc, "style-spec.json")
-    anh = [nl["bang_deu"]] + nl["bang_su_kien"]
-    p = prompt_ai(ra, schema, cu, nl, anh)          # (ai/prompt_hoc.md của Engine dùng khoá khác — không dùng ở đây)
-    with C.DoThoiGian(None, "hoc.ai"):
-        kq = DC.goi(p, thu_muc, anh=anh)
-    spec = C.doc_json(ra)
-    if not spec:
-        raise SystemExit("AI chưa ghi style-spec.json: " + str(kq.get("text", ""))[:500])
-    spec["_nguon"] = {"video": video, "luc": time.strftime("%Y-%m-%d %H:%M"), "ten": ten}
-    C.ghi_json(os.path.join(hs_dir, "style-spec.json"), spec)
-    log(f"đã lưu style-spec vào hồ sơ {ho_so} (bài {ten}); chi phí {kq.get('usd')} USD")
-    return spec
-
-
 if __name__ == "__main__":
     import argparse
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--video", required=True); ap.add_argument("--ho-so"); ap.add_argument("--ten")
-    ap.add_argument("--chi-chuan-bi", metavar="THU_MUC", help="chỉ chạy máy đo vào thư mục này (không gọi AI)")
+    ap = argparse.ArgumentParser(description="máy đo video mẫu (không gọi AI). Lưu bài học vào hồ sơ: cau_noi.py hoc-chuan-bi → hoc-luu.")
+    ap.add_argument("--video", required=True)
+    ap.add_argument("--chi-chuan-bi", metavar="THU_MUC", required=True, help="chạy máy đo vào thư mục này")
     ap.add_argument("--khong-bang-chung", action="store_true", help="bỏ bảng khung dày / dải soi / cận chữ")
     a = ap.parse_args()
-    if a.chi_chuan_bi:
+    try:
         r = chuan_bi(a.video, a.chi_chuan_bi, bang_chung=not a.khong_bang_chung)
-        print(json.dumps({k: v for k, v in r.items() if k != "so_lieu"}, ensure_ascii=False, indent=1))
-        print(json.dumps(r["so_lieu"].get("dong_hoc"), ensure_ascii=False, indent=1))
-        print(json.dumps(r["so_lieu"].get("bang_chung"), ensure_ascii=False))
-    else:
-        if not a.ho_so:
-            raise SystemExit("cần --ho-so (hoặc --chi-chuan-bi <thư mục>)")
-        hoc(a.video, a.ho_so, a.ten)
+    except HocThieu as ex:
+        print(str(ex)); sys.exit(3)
+    except RuntimeError as ex:
+        print(f"CHẶN: {ex}"); sys.exit(2)
+    print(json.dumps({k: v for k, v in r.items() if k != "so_lieu"}, ensure_ascii=False, indent=1))
+    print(json.dumps(r["so_lieu"].get("dong_hoc"), ensure_ascii=False, indent=1))
+    print(json.dumps(r["so_lieu"].get("bang_chung"), ensure_ascii=False))

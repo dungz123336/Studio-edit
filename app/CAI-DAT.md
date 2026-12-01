@@ -77,11 +77,12 @@ Cấu hình MÁY ở `cau-hinh.json` (hộp Máy trong Studio có giao diện ch
 | Khoá | Sửa gì |
 |---|---|
 | `kho.duong_dan`, `kho.bo_mua` | Kho ở chỗ khác / bộ quà tặng |
-| `v3.du_an` | Thư mục dự án (mặc định `~/Videos/studio-du-an`; để ngoài OneDrive) |
+| `v3.du_an` | Thư mục dự án (mặc định Windows `~/Videos/studio-du-an`, macOS `~/Movies/studio-du-an`; để ngoài OneDrive) |
 | `song_song`, `tang_toc` | Số luồng dựng ("" = tự động) · `auto` / `cpu` (chỉ CPU) |
 | `don_rac` | Tự dọn rác: bật/tắt, ổ trống tối thiểu (GB), giữ cache mấy ngày |
 | `ffmpeg_im_toi_da_giay` | ffmpeg không tiến trong N giây = treo (mặc định 300) |
-| `capcut.tu_dong`, `capcut.thu_muc_du_an` | Tự xuất CapCut khi giao (`neu_co` / `luon` / `tat`) · thư mục project CapCut |
+| `capcut.thu_muc_du_an` | Thư mục project CapCut (xuất bằng nút "Xuất sang CapCut" trên thẻ video đã giao) |
+| `bao_loi` | Báo lỗi tự động: `bat` / `tat` (bỏ trống = theo Điều khoản mục 5.4) |
 | `ban_giao.thu_muc` | Nơi trả video |
 
 Xem cấu hình đang hiệu lực:
@@ -90,7 +91,7 @@ Xem cấu hình đang hiệu lực:
 ```
 
 ## 5. Dùng
-Mở Studio (lối tắt "Studio dựng video", hoặc `.venv/bin/python studio/mo.py`) → chọn kênh → Việc mới → thả video → gõ yêu cầu.
+Mở Studio (lối tắt "GENoS Studio", hoặc `.venv/bin/python studio/mo.py`) → chọn kênh → Việc mới → thả video → gõ yêu cầu.
 Hoặc kéo file quay vào Claude Code rồi bảo "dựng video này". Luồng: đọc → quyết định kênh (lần đầu) → công thức → dựng → kiểm →
 giao video kèm ảnh bìa (+ project CapCut nếu có CapCut).
 

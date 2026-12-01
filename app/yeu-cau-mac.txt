@@ -1,9 +1,10 @@
 # © 2026 Studio dựng video. STUDIO-DUNG-VIDEO · BAN QUYEN.
 # Phần mềm có bản quyền. CẤM sao chép, sửa đổi, dịch ngược, phân phối lại dưới mọi hình thức.
 # Mọi hành vi dùng/chia sẻ trái phép đều bị truy vết theo mã bản quyền gắn trong bản giao.
-# Gói Python cho MAC APPLE SILICON — Python 3.12 (mlx chưa có bản dựng sẵn cho 3.14). Mac Intel dùng yeu-cau-linux.txt
-mlx-whisper
-faster-whisper==1.2.1   # 1.2.19: lõi 1.3 nhận giọng bằng faster-whisper (ctranslate2 có bản arm64); mlx-whisper giữ cho đường cũ
+# Gói Python cho MAC APPLE SILICON — Python 3.12. Mac Intel dùng yeu-cau-linux.txt
+# 1.2.23 (C-10): bỏ mlx-whisper — nhận giọng dùng faster-whisper trên MỌI hệ; mlx-whisper (không ghim) + model mlx ~1,6 GB chỉ phục vụ
+# đường 1.x đã chết, lại làm hỏng cả lệnh cài khi một bản mlx mới vỡ.
+faster-whisper==1.2.1   # nhận giọng trên MỌI hệ (ctranslate2 có bản arm64)
 av==14.2.0
 onnxruntime   # 1.2.19: tách người MODNet (CoreML/CPU)
 numpy
@@ -12,6 +13,9 @@ scipy
 fonttools
 requests
 cryptography   # kiểm chữ ký số bản cập nhật + thẻ kích hoạt
-opencv-python==4.11.0.86   # Studio 2: ghim cùng bản opencv-contrib của mediapipe (rapidocr kéo opencv 5)
+opencv-python==4.11.0.86   # ghim bản đã thử (rapidocr kéo opencv 5)
 rapidocr_onnxruntime   # Studio 2: bìa (kiem_bia) + học kênh cần OCR — bản 1.2.13 thiếu dòng này
 skia-python   # 1.3 lõi mới: chữ chuẩn (kerning, font biến thiên, viền/bóng nhiều lớp)
+huggingface_hub   # 1.2.22: tải mô hình nghe (CLAP) lần đầu — trước chỉ có nhờ faster-whisper kéo theo
+tokenizers   # 1.2.22: tách chữ cho CLAP
+yt-dlp   # 1.2.23 (C-29/C-30): tải video YouTube + dự phòng TikTok/Facebook (tai-video-kenh, «Tải video mẫu») — không ghim: YouTube đổi thường xuyên

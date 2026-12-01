@@ -8,12 +8,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Studio dựng video</title>
+<title>GENoS Studio</title>
 <link rel="icon" href="/studio.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<!-- 1.2.23 (B-05): font giao diện đóng gói sẵn trong /phong-chu (OFL) — không nạp Google Fonts: mạng chặn/proxy nuốt gói không
+     còn làm trắng trang, chạy offline vẫn đủ font, không gửi yêu cầu ra ngoài mỗi lần mở. Máy đã cài font thì dùng bản cài (local()). -->
+<style>
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 400; font-style: normal; font-display: swap; src: local("Be Vietnam Pro"), local("BeVietnamPro-Regular"), url("/phong-chu/BeVietnamPro-Regular.ttf") format("truetype"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 500; font-style: normal; font-display: swap; src: local("Be Vietnam Pro Medium"), local("BeVietnamPro-Medium"), url("/phong-chu/BeVietnamPro-Medium.ttf") format("truetype"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 600; font-style: normal; font-display: swap; src: local("Be Vietnam Pro SemiBold"), local("BeVietnamPro-SemiBold"), url("/phong-chu/BeVietnamPro-SemiBold.ttf") format("truetype"); }
+@font-face { font-family: "Be Vietnam Pro"; font-weight: 700; font-style: normal; font-display: swap; src: local("Be Vietnam Pro Bold"), local("BeVietnamPro-Bold"), url("/phong-chu/BeVietnamPro-Bold.ttf") format("truetype"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 600; font-style: normal; font-display: swap; src: local("Barlow Condensed SemiBold"), local("BarlowCondensed-SemiBold"), url("/phong-chu/BarlowCondensed-SemiBold.ttf") format("truetype"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 700; font-style: normal; font-display: swap; src: local("Barlow Condensed Bold"), local("BarlowCondensed-Bold"), url("/phong-chu/BarlowCondensed-Bold.ttf") format("truetype"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 800; font-style: normal; font-display: swap; src: local("Barlow Condensed ExtraBold"), local("BarlowCondensed-ExtraBold"), url("/phong-chu/BarlowCondensed-ExtraBold.ttf") format("truetype"); }
+</style>
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/genos.css">
+<link rel="stylesheet" href="/dao-dien.css">
+<script>try{document.documentElement.dataset.gd=localStorage.getItem("genos_gd")||"dem"}catch(e){document.documentElement.dataset.gd="dem"}</script>
 </head>
 <body>
 <div class="khung" id="khung">
@@ -21,8 +32,10 @@
   <!-- ============ TRÁI: hồ sơ kênh ============ -->
   <aside class="trai" aria-label="Hồ sơ kênh">
     <div class="trai-dau">
-      <svg class="dau-app" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="22" rx="5"/><path class="le" d="M9 5v22M23 5v22"/><path class="vet" d="M13 20l6-8"/></svg>
-      <span class="ten-app">Studio</span>
+      <span class="gn-logo"><img src="/genos-logo.png" alt="GENoS"></span>
+      <span class="ten-app">GENoS Studio</span>
+      <span class="gn-gian"></span>
+      <button class="gn-nut-gd" id="gnNutGD" type="button" title="Đổi giao diện" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17z" fill="currentColor" stroke="none"/></svg></button>
     </div>
     <button class="nut-viec-moi" id="nutViecMoi" type="button">
       <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Việc mới</span><kbd>Ctrl N</kbd>
@@ -34,9 +47,11 @@
     </button>
     <button class="trai-chan" id="nutHeThong" type="button" title="Bản quyền, cập nhật, Claude Code">
       <span class="dong"><i class="cham" id="chamBQ"></i><span id="chuBQ">Đang kiểm tra bản quyền</span></span>
-      <span class="dong mo"><i class="cham" id="chamCL"></i><span id="chuCL">Claude Code</span><span class="pb" id="chuPB"></span></span>
+      <span class="dong mo"><i class="cham" id="chamCL"></i><span id="chuCL">Claude Code</span></span>
       <span class="dong mo"><i class="cham" id="chamMay"></i><span id="chuMay">Đang kiểm tra máy</span></span>
       <span class="dong mo o-thap" id="dongO" hidden><i class="cham xau"></i><span id="chuO"></span></span>
+      <!-- 1.2.25: ô PHIÊN BẢN rõ ràng — bấm mở thẳng tab «Phiên bản & cập nhật» (trước: chữ 10px lẫn trong dòng Claude) -->
+      <span class="o-pb" id="oPB" title="Phiên bản & cập nhật"><span class="o-pb-chu"><small>Phiên bản</small><b id="chuPB">—</b></span><em class="o-pb-moi" id="moiPB" hidden>Có bản mới</em><span class="o-pb-mo" aria-hidden="true">›</span></span>
     </button>
   </aside>
 
@@ -61,7 +76,7 @@
     <section class="tro-chuyen" id="troChuyen">
       <div class="cuon" id="cuon">
         <div class="ds-tin" id="dsTin"></div>
-        <div class="dang-lam" id="dangLam" hidden><span class="cham3"><i></i><i></i><i></i></span><b class="dl-gio" id="dangLamGio">00:00</b><span class="dl-chu"><span id="dangLamChu"></span><small id="dangLamPhu"></small></span><button class="nut-nho" id="nutDung2" type="button">Dừng</button></div>
+        <div class="dang-lam" id="dangLam" hidden><span class="vong-td khong-ro" id="dangLamVong" title="Tiến độ theo các bước của phiếu"><svg viewBox="0 0 44 44" aria-hidden="true"><circle class="nen-vong" cx="22" cy="22" r="18"/><circle class="tien" id="dangLamTien" cx="22" cy="22" r="18" stroke-dasharray="113.1" stroke-dashoffset="85"/></svg><b id="dangLamSo"></b></span><b class="dl-gio" id="dangLamGio">00:00</b><span class="dl-chu"><small class="dl-buoc" id="dangLamBuoc" hidden></small><span id="dangLamChu"></span><small id="dangLamPhu"></small></span><button class="nut-nho" id="nutDung2" type="button">Dừng</button></div>
       </div>
 
       <div class="chao" id="chao" hidden>
@@ -74,8 +89,8 @@
       <form class="soan" id="soan" autocomplete="off">
         <div class="dg-dau" id="dgDau" hidden>
           <div class="dg-che-do" role="group" aria-label="Cách soạn việc">
-            <button type="button" id="dgNutDonGian" aria-pressed="false">Đơn giản</button>
-            <button type="button" id="dgNutDayDu" aria-pressed="false">Đầy đủ</button>
+            <button type="button" id="dgNutDonGian" aria-pressed="false">Chuyên nghiệp</button>
+            <button type="button" id="dgNutDayDu" aria-pressed="false">Cơ bản</button>
           </div>
           <span class="dg-kenh" id="dgKenh"></span>
         </div>
@@ -99,6 +114,11 @@
               <input id="dgLink" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Hoặc dán link TikTok, Facebook, YouTube" aria-label="Link video mẫu">
               <button type="button" id="dgNutLink">Thêm link</button>
             </div>
+            <label class="dg-bai" id="dgMucO" hidden>Mức giống mẫu <select id="dgMuc" aria-label="Mức giống mẫu">
+              <option value="lay_y">Lấy ý: giữ cách làm, đổi chi tiết</option>
+              <option value="sat">Sát mẫu: theo nhịp, vị trí, cách chữ hiện</option>
+              <option value="tham_khao">Chỉ tham khảo: bản sắc kênh là chính</option>
+            </select></label>
             <label class="dg-bai" id="dgBaiO" hidden>Ưu tiên bài học của kênh <select id="dgBai" aria-label="Bài học ưu tiên"></select></label>
           </section>
         </div>
@@ -116,7 +136,8 @@
           <span class="soan-goi">Enter gửi · Shift+Enter xuống dòng</span>
           <button class="nut-gui" id="nutGui" type="submit" aria-label="Gửi"><span class="dg-chu-gui" id="dgChuGui">Dựng video</span><svg viewBox="0 0 24 24"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg></button>
         </div>
-        <input type="file" id="chonTep" accept="video/*,image/*,audio/*,.mkv,.mts,.insv,.xlsx,.xls,.docx,.pptx,.csv,.tsv,.txt,.md,.srt,.rtf,.pdf" multiple hidden>
+        <!-- 1.2.23 (B-15): accept = đúng bảng đuôi app.js DUOI / server.py DUOI_NHAN (video, ảnh, âm thanh, kịch bản, LUT, font) -->
+        <input type="file" id="chonTep" accept=".mp4,.mov,.m4v,.mkv,.avi,.webm,.mts,.insv,.png,.jpg,.jpeg,.webp,.heic,.bmp,.gif,.mp3,.wav,.m4a,.aac,.flac,.ogg,.aif,.aiff,.xlsx,.xlsm,.xls,.docx,.pptx,.csv,.tsv,.txt,.md,.srt,.vtt,.rtf,.pdf,.cube,.3dl,.ttf,.otf" multiple hidden>
       </form>
       <div class="goi-y" id="goiY" hidden>
         <button type="button" data-goi="dung">Dựng video quay thô</button>
@@ -140,6 +161,7 @@
       </div>
       <nav class="hs-the" id="hsThe">
         <button data-the="thuong-hieu" class="chon">Thương hiệu</button>
+        <button data-the="bo-nao">Bộ não kênh</button>
         <button data-the="gu">Gu riêng</button>
         <button data-the="hoc">Học từ video</button>
         <button data-the="lich-su">Lịch sử &amp; góp ý</button>
@@ -176,8 +198,6 @@
     <label>Mã hồ sơ<input id="taoMa" pattern="[a-z0-9-]+" placeholder="tự tạo từ tên kênh"></label>
     <div class="nhan-truong">Màu kênh</div>
     <div class="o-mau-chon" id="taoMauDs"></div>
-    <div class="nhan-truong">Bắt đầu từ bộ phong cách</div>
-    <div class="ds-bo" id="taoBo"></div>
     <div class="nhan-truong">Vài câu để AI hiểu kênh (bỏ trống cũng được, sửa sau trong hồ sơ)</div>
     <label>Kênh nói về gì, cho ai xem?<input id="taoVe" placeholder="vd: mẹo bán hàng online cho chủ shop nhỏ"></label>
     <label>Muốn người xem cảm thấy gì?<input id="taoCam" placeholder="vd: tin cậy, gần gũi · hoặc: năng lượng, vui"></label>
@@ -216,7 +236,8 @@
 <dialog class="hop" id="hopHT">
   <div>
     <h2>Máy, bản quyền &amp; cập nhật</h2>
-    <div class="ht-muc" id="htThan"></div>
+    <div class="ht-tab" id="htTab" role="tablist" aria-label="Mục hệ thống"></div>
+    <div class="ht-muc" id="htThan" role="tabpanel"></div>
     <div class="hop-chan"><button class="nut nut-phu" type="button" id="htDong">Đóng</button></div>
   </div>
 </dialog>
@@ -226,5 +247,7 @@
 <div class="thong-bao" id="thongBao" role="status" aria-live="polite"></div>
 <audio id="nghe" preload="none"></audio>
 <script src="/app.js"></script>
+<script src="/genos.js"></script>
+<script src="/dao-dien.js"></script>
 </body>
 </html>

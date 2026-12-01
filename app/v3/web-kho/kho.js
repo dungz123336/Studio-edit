@@ -30,6 +30,38 @@
     else chep(m.id, `Đã chép <b>${esc(m.id)}</b> (mở trong Studio để chèn thẳng vào yêu cầu)`);
   }
   const json = (u) => fetch(u).then((r) => r.json());
+  // 1.2.23 (K-01): đường có tác dụng phụ (lập chỉ mục, gắn nghĩa AI, sinh xem trước hiệu ứng) cần THẺ của máy chủ kho — chỉ trang kho
+  // (cùng origin) đọc được /kho-the. Máy chủ kho khởi động lại → thẻ đổi → 403 → lấy thẻ mới, thử lại một lần.
+  let THE = null, TRAN_NGAN_SACH = 0;
+  async function layThe(moi) {
+    if (THE && !moi) return THE;
+    const r = await fetch("/kho-the", { cache: "no-store" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.the) throw new Error(j.loi || `không lấy được thẻ kho (HTTP ${r.status})`);
+    THE = j.the; TRAN_NGAN_SACH = Number(j.tran_ngan_sach) || 0;
+    return THE;
+  }
+  const voiThe = (u, the) => u + (u.includes("?") ? "&" : "?") + "the=" + encodeURIComponent(the);
+  // T4-15: lời hứa có hạn — quá hạn thì báo lỗi rõ (giao diện không quay "đang tải" vô hạn)
+  const coHan = (p, ms, cau) => new Promise((ok, hong) => {
+    const t = setTimeout(() => hong(new Error(`${cau} sau ${Math.round(ms / 1000)} s — thử lại sau`)), ms);
+    p.then((v) => { clearTimeout(t); ok(v); }, (e) => { clearTimeout(t); hong(e); });
+  });
+  async function jsonThe(u, hanMs) {
+    // T4-15: hanMs (tuỳ) — quá hạn thì huỷ yêu cầu (AbortController), không quay "đang tải" vô hạn
+    const goi = async (the) => {
+      if (!hanMs || typeof AbortController === "undefined") return fetch(voiThe(u, the));
+      const ac = new AbortController(); const t = setTimeout(() => ac.abort(), hanMs);
+      try { return await fetch(voiThe(u, the), { signal: ac.signal }); }
+      catch (e) { if (e && e.name === "AbortError") throw new Error(`máy chủ kho không trả lời sau ${Math.round(hanMs / 1000)} s`); throw e; }
+      finally { clearTimeout(t); }
+    };
+    let r = await goi(await layThe());
+    if (r.status === 403) r = await goi(await layThe(true));
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.loi || `HTTP ${r.status}`);
+    return j;
+  }
 
   // ---------------------------------------------------------------- lazy load (IntersectionObserver + quét dự phòng theo toạ độ)
   const cho = new Set();
@@ -263,7 +295,8 @@
       v.poster = `${API}/hieu-ung/file?id=${encodeURIComponent(h.id)}&kieu=jpg`;
       v.dataset.hieuUng = `${API}/hieu-ung/file?id=${encodeURIComponent(h.id)}&kieu=mp4`;
       theoDoi(v); hinh.appendChild(v);
-      hinh.appendChild(el("span", "nhan-goc", h.cach === "engine" ? "engine" : "mẫu dự phòng"));
+      // 1.2.23 (K-13/K-14): xem trước luôn do engine dựng theo QUYẾT ĐỊNH CỦA KÊNH (không còn hình vẽ tay dự phòng)
+      hinh.appendChild(el("span", "nhan-goc", h.kenh ? "kênh " + esc(h.kenh) : "engine"));
     } else {
       const img = el("img"); img.src = `${API}/hieu-ung/file?id=${encodeURIComponent(h.id)}&kieu=png`; img.classList.add("ok"); hinh.appendChild(img);
       hinh.appendChild(el("span", "nhan-goc", "chưa dựng được"));
@@ -272,11 +305,21 @@
     const than = el("div", "than");
     than.appendChild(el("div", "ten", esc(h.ten)));
     than.appendChild(el("div", "mo-ta", esc(h.mo_ta || "")));
+    if (h.cach !== "engine" && h.ghi_chu) {           // lý do chưa dựng được (thiếu quyết định kênh / font kênh chưa có trong kho / lỗi engine)
+      const ly = el("div", "mo-ta", esc(h.ghi_chu)); ly.style.opacity = ".75"; than.appendChild(ly);
+    }
     const d = el("div", "nut-dong");
-    const b1 = el("button", "nut nut-chinh", "Chép spec"); b1.title = "Chép JSON lớp để dán vào công thức";
-    b1.onclick = async () => { const r = await fetch(`${API}/hieu-ung/file?id=${encodeURIComponent(h.id)}&kieu=json`); chep(await r.text(), `Đã chép spec <b>${esc(h.ten)}</b> — dán vào yêu cầu/công thức`); };
-    const b2 = el("button", "nut", "Chép id"); b2.onclick = () => chep("hieu_ung." + h.id);
-    d.append(b1, b2); than.appendChild(d);
+    // K-14: spec chép ra chỉ có KHUNG cấu trúc + danh sách tham số (miền giá trị) — không màu/cỡ/font/nhịp; trường trống engine lấy theo kênh
+    const b1 = el("button", "nut nut-chinh", "Chép khung"); b1.title = "Chép khung cấu trúc + tham số kênh/AI quyết (không có giá trị thẩm mỹ) để dán vào yêu cầu";
+    b1.onclick = async () => {
+      try {
+        const r = await fetch(`${API}/hieu-ung/file?id=${encodeURIComponent(h.id)}&kieu=json`);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        chep(await r.text(), `Đã chép khung <b>${esc(h.ten)}</b> — trường bỏ trống lấy theo quyết định kênh`);
+      } catch (e) { toast("Không chép được khung: " + esc(e.message)); }
+    };
+    // K-15: bỏ nút "Chép id" (hieu_ung.<id> không mô-đun nào giải được — AI nhận id vô dụng)
+    d.append(b1); than.appendChild(d);
     the.appendChild(than);
     return the;
   }
@@ -388,13 +431,31 @@
       st.theoLoai = tk.theo_loai || {}; st.soHieuUng = tk.hieu_ung || 0;
       tomTat.innerHTML = tk.tong ? `<b>${tk.tong}</b> mục · <b>${tk.co_ai || 0}</b> đã gắn nghĩa AI · lập lúc <b>${esc(tk.luc || "?")}</b> · font đủ dấu <b>${tk.font_du_dau || 0}/${(tk.theo_loai || {}).font || 0}</b>` : "Chưa có chỉ mục — bấm <b>Lập lại chỉ mục</b>.";
       veChips();
-      if (tk.dang_lap) theoDoiLap();
+      const lap = tk.lap || {};
+      if (tk.dang_lap) theoDoiLap(false, lap);
+      else if (lap.ket) hienLapKet(lap);             // T4-07: lập kẹt → nói rõ kẹt ở tệp nào + nút Huỷ (nút Lập mở lại: bấm = huỷ bản kẹt rồi lập mới)
     } catch (e) { tomTat.textContent = "Không nối được API kho."; }
+    // K-03/T4-16: mô hình nghe kho (CLAP) chưa tải được / lỗi → nói rõ lý do + lúc thử lại (trước: lỗi mất trong DEVNULL)
+    try {
+      const n = await json(`${API}/nghe-trang-thai`);
+      if (n && n.cau && (!n.co_mo_hinh || n.loi_nghe)) {
+        const d = el("div", "nghe-trang-thai"); d.textContent = n.cau; d.style.cssText = "font-size:12px;opacity:.75;margin-top:2px";
+        tomTat.appendChild(d);
+      }
+    } catch (e) { /* máy chủ kho bản cũ chưa có đường này — bỏ qua dòng phụ */ }
   }
 
   // ---------------------------------------------------------------- tải danh sách
+  let huHoiLai = null;            // T4-15: hẹn hỏi lại tiến độ dựng hiệu ứng (khai báo trước lamMoi — lamMoi dọn nó khi rời tab)
+  function anSinhHieuUng() {
+    clearTimeout(huHoiLai); huHoiLai = null;
+    const o = $("#hu-tt"); o.classList.add("an"); o.textContent = "";
+  }
   function lamMoi() {
     st.trang = 1; st.het = false; st.phien++;
+    st.dangTai = false;           // T4-15: lượt tải cũ (vd hiệu ứng chờ dựng nền tới 90 s) không chặn lượt mới — trước: đổi tab giữa lúc tải thì lưới kẹt "Đang tải…"
+    // T4-15 đợt 2: rời tab Hiệu ứng → bỏ dòng «Đang dựng xem trước…»/«lỗi» và hẹn hỏi lại (trước: dòng cũ treo mãi trên lưới Font/Nhạc)
+    if (st.loai !== "hieu_ung") anSinhHieuUng();
     if (dangPhat) { audio.pause(); audio.removeAttribute("src"); dangPhat = null; }
     luoi.innerHTML = ""; luoi.className = "luoi " + (st.loai || "tat-ca");
     trongEl.classList.add("an");
@@ -407,8 +468,10 @@
     const phien = st.phien;
     try {
       if (st.loai === "hieu_ung") {
-        const r = await json(`${API}/hieu-ung`);
+        // T4-15: máy chủ chờ lượt sinh tối đa ~90 s rồi trả danh sách hiện có + dang_sinh{i,n,ten} → hạn phía trình duyệt 150 s
+        const r = await coHan(jsonThe(`${API}/hieu-ung`), 150000, "máy chủ kho chưa trả danh sách hiệu ứng");
         if (phien !== st.phien) return;
+        hienSinhHieuUng(r, phien);                               // đang dựng ở nền: dòng tiến độ i/n + tự hỏi lại; lượt trước lỗi: nói rõ
         const ds = r.muc.filter((h) => !st.q || (h.ten + " " + h.mo_ta + " " + h.id).toLowerCase().includes(st.q.toLowerCase()));
         ds.forEach((h) => luoi.appendChild(theHieuUng(h)));
         st.het = true; st.tong = ds.length;
@@ -433,13 +496,63 @@
   }
   new IntersectionObserver((es) => { if (es[0].isIntersecting) taiTiep(); }, { rootMargin: "600px 0px" }).observe(canh);
 
+  // ---------------------------------------------------------------- hiệu ứng: tiến độ dựng xem trước ở nền (T4-15)
+  function hienSinhHieuUng(r, phien) {
+    const o = $("#hu-tt");
+    clearTimeout(huHoiLai); huHoiLai = null;
+    const ds = r.dang_sinh;
+    if (ds) {
+      const n = Number(ds.n) || 0, i = Math.min(Number(ds.i) || 0, n);
+      o.textContent = "Đang dựng xem trước hiệu ứng ở nền" + (n ? ` ${i}/${n}${ds.ten ? " · " + ds.ten : ""}` : "") + " — tự cập nhật khi xong.";
+      o.classList.remove("an");
+      // còn đang dựng → hỏi lại sau vài giây (máy chủ chờ lượt sinh có hạn rồi trả lời); đổi tab / tìm kiếm khác thì thôi
+      huHoiLai = setTimeout(() => { if (st.loai === "hieu_ung" && phien === st.phien) lamMoi(); }, 4000);
+    } else if (r.loi) {
+      o.textContent = "Dựng xem trước hiệu ứng lỗi: " + r.loi + " — mở lại tab Hiệu ứng để thử lại.";
+      o.classList.remove("an");
+    } else {
+      o.classList.add("an"); o.textContent = "";
+    }
+  }
+
   // ---------------------------------------------------------------- lập lại chỉ mục (SSE)
   let es = null;
-  function theoDoiLap(ep) {
+  const nutHuy = $("#td-huy");
+  // T4-07: Huỷ lần lập đang chạy / đang kẹt — máy chủ đặt cờ huỷ, chờ có hạn; luồng kẹt (ổ mạng) bị bỏ rơi, phần đã đo được giữ
+  nutHuy.onclick = async () => {
+    nutHuy.disabled = true;
+    const txt = $("#td-txt");
+    try {
+      const r = await jsonThe(`${API}/lap?huy=1`, 60000);
+      txt.textContent = r.chu || "Đã huỷ.";
+      toast(esc(r.chu || "Đã huỷ lập chỉ mục"));
+    } catch (e) { txt.textContent = "Không huỷ được: " + e.message; }
+    finally {
+      nutHuy.disabled = false; nutHuy.classList.add("an"); $("#nut-lap").disabled = false;
+      if (es) { es.close(); es = null; }
+      setTimeout(() => $("#tien-do").classList.add("an"), 5000); taiThongKe().then(lamMoi);
+    }
+  };
+  function hienLapKet(lap) {
+    if (es) return;
+    const td = $("#tien-do"), day = $("#td-day"), txt = $("#td-txt");
+    td.classList.remove("an"); day.classList.remove("khong-ro");
+    day.style.width = lap.n ? (Math.min(lap.i || 0, lap.n) / lap.n * 100).toFixed(1) + "%" : "0%";
+    txt.textContent = lap.loi || `Lập chỉ mục đang kẹt ở «${lap.dang_o || "…"}».`;
+    nutHuy.classList.remove("an"); $("#nut-lap").disabled = false;
+  }
+  async function theoDoiLap(ep, lap) {
     if (es) return;
     const td = $("#tien-do"), day = $("#td-day"), txt = $("#td-txt"); const nut = $("#nut-lap");
-    td.classList.remove("an"); nut.disabled = true; day.classList.add("khong-ro"); txt.textContent = "Đang quét thư mục…";
-    es = new EventSource(`${API}/lap${ep ? "?ep=1" : ""}`);
+    td.classList.remove("an"); nut.disabled = true; nutHuy.classList.remove("an"); nutHuy.disabled = false;
+    // T4-07: gắn vào lần lập đang chạy → hiện ngay tiến độ máy chủ đang giữ (tệp đang đo, i/n), không chỉ "Đang quét thư mục…"
+    if (lap && lap.n) { day.classList.remove("khong-ro"); day.style.width = (Math.min(lap.i || 0, lap.n) / lap.n * 100).toFixed(1) + "%"; txt.textContent = `${lap.i || 0}/${lap.n} · ${lap.dang_o || "…"}`; }
+    else { day.classList.add("khong-ro"); txt.textContent = (lap && lap.dang_o) ? lap.dang_o : "Đang quét thư mục…"; }
+    let the;
+    try { the = await layThe(true); }               // K-01: thẻ mới mỗi lần (máy chủ kho có thể vừa khởi động lại)
+    catch (e) { nut.disabled = false; nutHuy.classList.add("an"); txt.textContent = "Lỗi: " + e.message; return; }
+    if (es) return;
+    es = new EventSource(voiThe(`${API}/lap${ep ? "?ep=1" : ""}`, the));
     es.addEventListener("tien_do", (e) => {
       const d = JSON.parse(e.data);
       if (d.n) { day.classList.remove("khong-ro"); day.style.width = (d.i / d.n * 100).toFixed(1) + "%"; txt.textContent = `${d.i}/${d.n} · ${d.ten}`; }
@@ -447,26 +560,48 @@
     });
     es.addEventListener("xong", (e) => { const d = JSON.parse(e.data); day.style.width = "100%"; txt.textContent = `Xong: ${d.tong} mục (${d.moi} mới, ${d.giu} giữ) trong ${d.giay} s`; toast(`Đã lập chỉ mục <b>${d.tong}</b> mục trong ${d.giay} s`); });
     es.addEventListener("loi", (e) => { txt.textContent = "Lỗi: " + JSON.parse(e.data).loi; });
-    es.addEventListener("het", () => { es.close(); es = null; nut.disabled = false; setTimeout(() => td.classList.add("an"), 4000); taiThongKe().then(lamMoi); });
-    es.onerror = () => { if (es) { es.close(); es = null; } nut.disabled = false; txt.textContent = "Mất kết nối tiến độ (lập vẫn chạy ngầm)."; };
+    es.addEventListener("het", () => { if (es) { es.close(); es = null; } nut.disabled = false; nutHuy.classList.add("an"); setTimeout(() => td.classList.add("an"), 4000); taiThongKe().then(lamMoi); });
+    es.onerror = () => { if (es) { es.close(); es = null; } nut.disabled = false; txt.textContent = "Mất kết nối tiến độ (lập vẫn chạy ngầm — nút Huỷ vẫn dừng được)."; };
   }
-  $("#nut-lap").onclick = (e) => theoDoiLap(e.shiftKey);
+  $("#nut-lap").onclick = (e) => {
+    // K-18 (1.2.23): Shift+bấm = lập lại TOÀN BỘ (đo lại mọi tệp) — hỏi trước; máy chủ còn từ chối khi Studio đang dựng
+    if (e.shiftKey && !confirm("Lập lại TOÀN BỘ chỉ mục kho?\n\nMáy đo lại MỌI tệp trong kho — kho lớn có thể mất 10–60 phút, máy chạy nặng trong lúc đó. "
+      + "Kho vẫn dùng được trong lúc lập (mục cũ được giữ tới khi đo xong). Studio đang dựng video thì máy sẽ từ chối, đợi xong rồi làm.\n\n"
+      + "Chỉ cần quét mục mới/đổi thì bấm thường (không giữ Shift).")) return;
+    theoDoiLap(e.shiftKey);
+  };
   $("#chua-dung").addEventListener("change", (e) => { st.chuaDung = e.target.checked; lamMoi(); });
   // ---------------------------------------------------------------- gắn nghĩa AI cho kho riêng (1.2.19): ước tiền → hỏi → chạy nền (SSE)
   let esGan = null;
   $("#nut-gan").onclick = async () => {
     if (esGan) return;
     let u;
-    try { u = await json(`${API}/gan-nghia?uoc=1`); } catch (e) { return toast("Không ước được: " + esc(e.message)); }
+    try { u = await jsonThe(`${API}/gan-nghia?uoc=1`); } catch (e) { return toast("Không ước được: " + esc(e.message)); }
     if (!u.viec) return toast("Mọi tài nguyên đã có nghĩa AI — không cần gắn thêm.");
-    if (!confirm(`Gắn nghĩa AI cho ${u.so_muc || "?"} mục chưa có nghĩa (${u.viec} lượt gọi, ước ≈ ${u.uoc_usd} USD tài khoản Claude của bạn, chạy nền vài phút). Tiếp tục?`)) return;
+    // 1.2.23 (K-19): gửi NGÂN SÁCH đúng số người dùng đồng ý (ước × 1,5 — mỗi lượt cần dư ≥ 1,3 × ước của nó), có trần của máy chủ kho;
+    // trước: không gửi → máy chủ dừng ở 3 USD mặc định mà vẫn báo "Xong".
+    const uoc = Number(u.uoc_usd) || 0;
+    let ns = Math.ceil(uoc * 1.5 * 100) / 100;
+    const catTran = TRAN_NGAN_SACH > 0 && ns > TRAN_NGAN_SACH;
+    if (catTran) ns = TRAN_NGAN_SACH;
+    if (!confirm(`Gắn nghĩa AI cho ${u.so_muc || "?"} mục chưa có nghĩa (${u.viec} lượt gọi, ước ≈ ${u.uoc_usd} USD tài khoản Claude của bạn, chạy nền vài phút).\n`
+      + (ns > 0 ? `Lần này chi TỐI ĐA ${ns} USD` + (catTran ? ` (trần mỗi lần chạy) — phần còn lại bấm lại để gắn tiếp.` : ".") : "Chưa ước được chi phí — máy chủ dùng ngân sách mặc định của nó.")
+      + " Tiếp tục?")) return;
     const td = $("#tien-do"), day = $("#td-day"), txt = $("#td-txt"), nut = $("#nut-gan");
     td.classList.remove("an"); nut.disabled = true; day.classList.add("khong-ro"); txt.textContent = "Đang gắn nghĩa…";
-    esGan = new EventSource(`${API}/gan-nghia?chay=1`);
+    esGan = new EventSource(voiThe(`${API}/gan-nghia?chay=1` + (ns > 0 ? `&ngan_sach=${encodeURIComponent(ns)}` : ""), THE));
+    let ketQua = "";
     esGan.addEventListener("dong", (e) => { const d = JSON.parse(e.data); txt.textContent = d.chu || "…"; const mm = /\[(\d+)\/(\d+)\]/.exec(d.chu || ""); if (mm) { day.classList.remove("khong-ro"); day.style.width = (mm[1] / mm[2] * 100).toFixed(1) + "%"; } });
-    esGan.addEventListener("xong", (e) => { const d = JSON.parse(e.data); day.style.width = "100%"; txt.textContent = `Xong: gắn ${d.gan || 0} mục, ${d.usd || 0} USD`; toast(`Đã gắn nghĩa <b>${d.gan || 0}</b> mục`); });
-    esGan.addEventListener("loi", (e) => { txt.textContent = "Lỗi: " + JSON.parse(e.data).loi; });
-    esGan.addEventListener("het", () => { esGan.close(); esGan = null; nut.disabled = false; setTimeout(() => td.classList.add("an"), 5000); taiThongKe().then(lamMoi); });
+    esGan.addEventListener("xong", (e) => { const d = JSON.parse(e.data); day.style.width = "100%"; ketQua = `Đã gắn ${d.gan || 0} mục, ${d.usd || 0} USD`; txt.textContent = ketQua; toast(`Đã gắn nghĩa <b>${d.gan || 0}</b> mục`); });
+    esGan.addEventListener("loi", (e) => { ketQua = "Lỗi: " + JSON.parse(e.data).loi; txt.textContent = ketQua; });
+    esGan.addEventListener("het", async () => {
+      esGan.close(); esGan = null; nut.disabled = false;
+      try {                                            // K-19: còn mục chưa gắn (hết ngân sách lần này / dừng sớm) → nói rõ, không để tưởng đã xong hết
+        const con = await jsonThe(`${API}/gan-nghia?uoc=1`);
+        if (con.viec) { txt.textContent = `${ketQua} — còn ${con.so_muc || "?"} mục chưa gắn nghĩa (ước ≈ ${con.uoc_usd} USD): bấm ✦ Gắn nghĩa AI để gắn tiếp.`; return taiThongKe().then(lamMoi); }
+      } catch (e) { txt.textContent = `${ketQua} — chưa kiểm được phần còn lại (${e.message}).`; }
+      setTimeout(() => td.classList.add("an"), 5000); taiThongKe().then(lamMoi);
+    });
     esGan.onerror = () => { if (esGan) { esGan.close(); esGan = null; } nut.disabled = false; txt.textContent = "Mất kết nối tiến độ (gắn nghĩa vẫn chạy ngầm)."; };
   };
   $("#nut-lap").title = "Quét lại kho gốc, chỉ làm mục mới/đổi (Shift+bấm: làm lại toàn bộ)";
